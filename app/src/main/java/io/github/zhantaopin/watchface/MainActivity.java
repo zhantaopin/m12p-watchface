@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -12,6 +13,7 @@ import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -40,38 +42,49 @@ import java.io.InputStream;
 import java.text.Collator;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /**
- * 全屏时钟（主模式）：打开即表盘；右上角小按钮进入编辑界面（设置/嗅探/预览）。
- * ROM 无动态壁纸选择器时的降级方案。
+ * 全屏时钟（主模式）：打开即表盘；右上角小按钮进入编辑界面。
+ * 编辑界面 V3 改为单页 5 组（表盘主题 / 背景 / 数据 / 桌面与权限 / 诊断），
+ * 顶部固定实时预览条，预览页与嗅探页整页删除。
  */
 public class MainActivity extends Activity {
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private SharedPreferences p;
     private boolean clockMode = true;
-    private int curPage = 0; // 编辑界面当前页：0 预览 1 设置 2 嗅探
 
     private ClockView clockView;
     private FrameLayout rootLayout;
-    private LinearLayout mainBox, dock;
     private HorizontalScrollView pager;
-    private LinearLayout drawerList;
-    private LinearLayout pickerBox;
+    private LinearLayout drawerList, dock;
+    private Button menuBtn;
+
+    // 设置单页
+    private LinearLayout settingsPage, settingsList;
+    private LinearLayout subBox, subContent;
+    private TextView subTitle, previewTitle, previewSub, bgInfo;
+    private PreviewStrip previewStrip;
+    private LinearLayout homeBanner;
+    private TextView themeValue, starValue, bgValue, srcValue, unitValue, offsetValue,
+            notifyValue, alwaysValue, whiteValue, dockValue, parentalValue, fontValue;
+    private Row starRow, offsetRow;
+
+    // 表盘主题选择器（缩略图 Bitmap 缓存）
+    private LinearLayout styleBox, styleGrid;
+    private final Map<String, Bitmap> thumbs = new HashMap<>();
+
+    // 应用选择器（白名单/快捷入口）
+    private LinearLayout pickerBox, pickerList;
     private TextView pickerTitle;
-    private LinearLayout pickerList;
-    /** 抽屉白名单/快捷入口选择模式：0=抽屉 1=快捷入口 */
     private int pickerMode;
     private final List<String> pickedPkgs = new ArrayList<>();
-    private TextView sniffText, srcValue, unitValue, offsetValue, fontValue, bgInfo;
-    private Button notifyValue, alwaysOnValue, styleValue, parentalValue;
-    private LinearLayout styleBox, styleGrid;
-    private Button tabPreview, tabSetting, tabSniff;
-    private View previewPage, settingPage, sniffPage;
 
     // 家长密码键盘（全屏遮罩）
     private LinearLayout pinBox;
@@ -92,6 +105,12 @@ public class MainActivity extends Activity {
     private static final int PIN_NEW1 = 3;
     private static final int PIN_NEW2 = 4;
     private static final float[] UI_FONT_LEVELS = {1.0f, 1.2f, 1.4f}; // 界面字号三档
+
+    /** 一行设置：容器 + 右侧值 */
+    private static final class Row {
+        LinearLayout box;
+        TextView value;
+    }
 
     /** 每分钟走时 */
     private final Runnable tick = new Runnable() {
@@ -210,31 +229,46 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM));
 
+        // 设置单页，桌面模式默认隐藏——按 Home 直接进表盘
+        settingsPage = buildSettingsPage();
+        rootLayout.addView(settingsPage, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        settingsPage.setVisibility(clockMode ? View.GONE : View.VISIBLE);
+
+        // 子页（背景 / 偏移 / 广播原文），默认隐藏
+        subBox = buildSubBox();
+        subBox.setVisibility(View.GONE);
+        rootLayout.addView(subBox, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // 表盘主题选择器，默认隐藏
+        styleBox = buildStyleBox();
+        styleBox.setVisibility(View.GONE);
+        rootLayout.addView(styleBox, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
         // 应用选择器（白名单/快捷入口），默认隐藏
         pickerBox = buildPicker();
         pickerBox.setVisibility(View.GONE);
         rootLayout.addView(pickerBox, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // 表盘样式选择器，默认隐藏
-        styleBox = buildStyleBox();
-        styleBox.setVisibility(View.GONE);
-        rootLayout.addView(styleBox, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        // 编辑界面（预览/设置/嗅探），桌面模式默认隐藏——按 Home 直接进表盘
-        mainBox = buildMainBox();
-        rootLayout.addView(mainBox, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        mainBox.setVisibility(clockMode ? View.GONE : View.VISIBLE);
-
-        // 右上角菜单按钮，始终可见
-        Button menu = btn(clockMode ? "≡" : "×");
-        menu.setTextSize(20);
+        // 菜单按钮：桌面模式放右下角（右上角已被电量占用），编辑模式回到右上角
+        menuBtn = btn(clockMode ? "≡" : "×");
+        menuBtn.setTextSize(20);
+        menuBtn.setPadding(0, 0, 0, 0);
+        menuBtn.setTextColor(Color.rgb(210, 210, 210));
+        GradientDrawable menuBg = new GradientDrawable();
+        menuBg.setColor(Color.argb(115, 0, 0, 0));
+        menuBg.setCornerRadius(dp(12));
+        menuBtn.setBackground(menuBg);
         FrameLayout.LayoutParams mp = new FrameLayout.LayoutParams(dp(40), dp(40));
-        mp.gravity = Gravity.TOP | Gravity.END;
-        mp.setMargins(0, dp(4), dp(4), 0);
-        menu.setOnClickListener(v -> {
+        placeMenu(mp);
+        menuBtn.setOnClickListener(v -> {
+            if (subBox.getVisibility() == View.VISIBLE) {
+                closeSub();
+                return;
+            }
             if (styleBox.getVisibility() == View.VISIBLE) {
                 closeStyleBox();
                 return;
@@ -249,12 +283,12 @@ public class MainActivity extends Activity {
             // 保护范围=全部设置时，进入编辑界面需先验证家长密码
             if (clockMode && ParentalControl.enabled(p)
                     && "all".equals(ParentalControl.scope(p))) {
-                requireParentPin(() -> toggleEdit((Button) v));
+                requireParentPin(() -> toggleEdit());
                 return;
             }
-            toggleEdit((Button) v);
+            toggleEdit();
         });
-        rootLayout.addView(menu, mp);
+        rootLayout.addView(menuBtn, mp);
 
         // 家长密码键盘放在最上层
         pinBox = buildPinPad();
@@ -266,62 +300,423 @@ public class MainActivity extends Activity {
     }
 
     /** 表盘/编辑界面切换 */
-    private void toggleEdit(Button menuBtn) {
+    private void toggleEdit() {
         clockMode = !clockMode;
         menuBtn.setText(clockMode ? "≡" : "×");
-        mainBox.setVisibility(clockMode ? View.GONE : View.VISIBLE);
+        FrameLayout.LayoutParams mp = (FrameLayout.LayoutParams) menuBtn.getLayoutParams();
+        placeMenu(mp);
+        menuBtn.setLayoutParams(mp);
+        settingsPage.setVisibility(clockMode ? View.GONE : View.VISIBLE);
         updateDockVisibility();
         updateKeepScreen();
         applyImmersive();
         refreshAll();
     }
 
-    private LinearLayout buildMainBox() {
+    /** 桌面模式按钮在右下角（避开右上角电量），编辑模式在右上角 */
+    private void placeMenu(FrameLayout.LayoutParams mp) {
+        if (clockMode) {
+            mp.gravity = Gravity.BOTTOM | Gravity.END;
+            mp.setMargins(0, 0, dp(4), dp(4));
+        } else {
+            mp.gravity = Gravity.TOP | Gravity.END;
+            mp.setMargins(0, dp(4), dp(4), 0);
+        }
+    }
+
+    /** 界面字号等全局 UI 参数变化后重建整套界面（保持桌面/编辑状态） */
+    private void rebuildUi() {
+        rootLayout.removeAllViews();
+        buildUi();
+        refreshAll();
+    }
+
+    // ---------------- 设置单页 ----------------
+
+    private LinearLayout buildSettingsPage() {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setBackgroundColor(Color.BLACK);
-        box.setPadding(dp(4), dp(48), dp(4), dp(4));
+        box.setPadding(dp(6), dp(46), dp(6), 0);
 
-        LinearLayout tabs = new LinearLayout(this);
-        tabs.setOrientation(LinearLayout.HORIZONTAL);
-        tabPreview = btn("预览");
-        tabSetting = btn("设置");
-        tabSniff = btn("嗅探");
-        tabs.addView(tabPreview, row());
-        tabs.addView(tabSetting, row());
-        tabs.addView(tabSniff, row());
-        tabPreview.setOnClickListener(v -> show(0));
-        tabSetting.setOnClickListener(v -> show(1));
-        tabSniff.setOnClickListener(v -> show(2));
-        box.addView(tabs);
+        homeBanner = buildHomeBanner();
+        box.addView(homeBanner, wide());
 
-        // 预览页：桌面模式 + 背景图 + 提示
-        LinearLayout pv = new LinearLayout(this);
-        pv.setOrientation(LinearLayout.VERTICAL);
-        pv.setPadding(dp(8), dp(8), dp(8), 0);
-        Button setHome = btn("设为主屏幕（桌面模式）");
-        setHome.setOnClickListener(v -> setAsHome());
-        pv.addView(setHome, wide());
-        Button pickBg = btn("更换背景图");
-        pickBg.setOnClickListener(v -> pickBgImage());
-        pv.addView(pickBg, wide());
-        Button resetBg = btn("恢复纯黑背景");
-        resetBg.setOnClickListener(v -> resetBg());
-        pv.addView(resetBg, wide());
-        Button bgMode = btn(bgModeLabel());
-        bgMode.setOnClickListener(v -> {
-            String cur = p.getString("wf_bg_mode", "cover");
-            String next = "cover".equals(cur) ? "contain"
-                    : "contain".equals(cur) ? "stretch" : "cover";
-            p.edit().putString("wf_bg_mode", next).apply();
-            bgMode.setText(bgModeLabel());
+        box.addView(buildPreviewBar(), wide());
+
+        ScrollView sv = new ScrollView(this);
+        sv.setFillViewport(true);
+        settingsList = new LinearLayout(this);
+        settingsList.setOrientation(LinearLayout.VERTICAL);
+        settingsList.setPadding(0, dp(2), 0, dp(10));
+        sv.addView(settingsList, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        box.addView(sv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        rebuildSettings();
+        return box;
+    }
+
+    /** 「设为默认桌面」提示条：仅未设为默认桌面时出现 */
+    private LinearLayout buildHomeBanner() {
+        LinearLayout b = new LinearLayout(this);
+        b.setOrientation(LinearLayout.HORIZONTAL);
+        b.setGravity(Gravity.CENTER_VERTICAL);
+        b.setPadding(dp(12), dp(9), dp(12), dp(9));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.rgb(36, 30, 12));
+        bg.setCornerRadius(dp(10));
+        bg.setStroke(dp(1), Color.rgb(112, 90, 30));
+        b.setBackground(bg);
+
+        View dot = new View(this);
+        GradientDrawable dotBg = new GradientDrawable();
+        dotBg.setShape(GradientDrawable.OVAL);
+        dotBg.setColor(Color.rgb(240, 190, 60));
+        dot.setBackground(dotBg);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(9), dp(9));
+        dlp.setMargins(0, 0, dp(10), 0);
+        b.addView(dot, dlp);
+
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        TextView t1 = new TextView(this);
+        t1.setText("设为默认桌面");
+        t1.setTextColor(Color.rgb(240, 208, 128));
+        t1.setTextSize(16 * uiFont());
+        TextView t2 = new TextView(this);
+        t2.setText("未设置时按 Home 回不到表盘");
+        t2.setTextColor(Color.rgb(170, 154, 108));
+        t2.setTextSize(12 * uiFont());
+        t2.setPadding(0, dp(2), 0, 0);
+        col.addView(t1);
+        col.addView(t2);
+        b.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        b.setOnClickListener(v -> setAsHome());
+
+        LinearLayout.LayoutParams lp = wide();
+        lp.setMargins(0, 0, 0, dp(6));
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    /** 顶部固定实时预览条：左缩略表盘 + 右主题与数据摘要 */
+    private LinearLayout buildPreviewBar() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(8), dp(7), dp(10), dp(7));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.rgb(20, 20, 22));
+        bg.setCornerRadius(dp(10));
+        bar.setBackground(bg);
+
+        previewStrip = new PreviewStrip(this);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(47), dp(57));
+        lp.setMargins(0, 0, dp(10), 0);
+        bar.addView(previewStrip, lp);
+
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        previewTitle = new TextView(this);
+        previewTitle.setTextColor(Color.rgb(235, 235, 237));
+        previewTitle.setTextSize(15 * uiFont());
+        previewSub = new TextView(this);
+        previewSub.setTextColor(Color.rgb(148, 152, 158));
+        previewSub.setTextSize(12 * uiFont());
+        previewSub.setPadding(0, dp(3), 0, 0);
+        col.addView(previewTitle);
+        col.addView(previewSub);
+        bar.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        return bar;
+    }
+
+    /** 重建 5 组设置行（条件行按当前主题/数据源显隐） */
+    private void rebuildSettings() {
+        if (settingsList == null) {
+            return;
+        }
+        settingsList.removeAllViews();
+
+        header("表盘主题");
+        themeValue = addRow("主题", this::openStyleBox).value;
+        starRow = addRow("星光模式", this::toggleStarMode);
+        starValue = starRow.value;
+
+        header("背景");
+        bgValue = addRow("背景图", this::openBgSub).value;
+
+        header("数据");
+        srcValue = addRow("数据源", this::showSrcHint).value;
+        unitValue = addRow("单位", this::toggleUnit).value;
+        offsetRow = addRow("偏移", this::openOffsetSub);
+        notifyValue = addRow("通知", this::cycleNotify).value;
+        alwaysValue = addRow("常亮", this::toggleAlwaysOn).value;
+
+        header("桌面与权限");
+        whiteValue = addRow("应用白名单",
+                () -> requireParentPin(() -> openPicker(MODE_DRAWER))).value;
+        dockValue = addRow("快捷入口",
+                () -> requireParentPin(() -> openPicker(MODE_DOCK))).value;
+        parentalValue = addRow("家长控制", this::onParentalClick).value;
+
+        header("诊断");
+        fontValue = addRow("界面字号", this::cycleFont).value;
+        addRow("广播原文", this::openSniffSub).value.setText("查看 ›");
+
+        refreshAll();
+    }
+
+    private void header(String text) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextColor(Color.rgb(118, 122, 128));
+        t.setTextSize(13 * uiFont());
+        t.setLetterSpacing(0.08f);
+        t.setPadding(dp(12), dp(14), 0, dp(5));
+        settingsList.addView(t);
+    }
+
+    /** 一行设置：名字在左、值在右，行高 48dp、字号 18sp */
+    private Row addRow(String label, Runnable action) {
+        LinearLayout r = new LinearLayout(this);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setMinimumHeight(dp(48));
+        r.setPadding(dp(12), dp(5), dp(12), dp(5));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.rgb(24, 24, 26));
+        bg.setCornerRadius(dp(10));
+        r.setBackground(bg);
+        LinearLayout.LayoutParams lp = wide();
+        lp.setMargins(0, dp(2), 0, dp(2));
+        settingsList.addView(r, lp);
+
+        TextView name = new TextView(this);
+        name.setText(label);
+        name.setTextColor(Color.rgb(230, 230, 232));
+        name.setTextSize(18 * uiFont());
+        r.addView(name, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView val = new TextView(this);
+        val.setTextColor(Color.rgb(152, 158, 164));
+        val.setTextSize(18 * uiFont());
+        val.setGravity(Gravity.END);
+        r.addView(val);
+
+        r.setOnClickListener(v -> {
+            if (action != null) {
+                action.run();
+            }
+        });
+        Row row = new Row();
+        row.box = r;
+        row.value = val;
+        return row;
+    }
+
+    private boolean starTheme() {
+        return FaceStyle.current(p).theme == Theme.STARWISH;
+    }
+
+    private boolean ottai() {
+        return "ottai".equals(p.getString("bg_src", "aaps"));
+    }
+
+    /** 数据源由收到的广播自动判定（AAPS status / 欧态 entries），不可手工切换 */
+    private String dataSrcText() {
+        if (!p.contains("bg_mgdl")) {
+            return "未收到";
+        }
+        return ottai() ? "欧态" : "AAPS";
+    }
+
+    private void showSrcHint() {
+        Toast.makeText(this, ottai()
+                        ? "数据源由广播自动判定：当前来自欧态（需配合偏移）"
+                        : "数据源由广播自动判定：当前来自 AAPS（数值已含固定偏移）",
+                Toast.LENGTH_LONG).show();
+    }
+
+    private boolean hasBgImage() {
+        String path = p.getString("wf_bg", null);
+        return path != null && new File(path).exists();
+    }
+
+    private void refreshAll() {
+        FaceStyle st = FaceStyle.current(p);
+
+        homeBanner.setVisibility(isDefaultHome() ? View.GONE : View.VISIBLE);
+
+        themeValue.setText(st.name + " ›");
+        starRow.box.setVisibility(starTheme() ? View.VISIBLE : View.GONE);
+        starValue.setText(p.getBoolean("wf_star_mode", false) ? "开 ›" : "关 ›");
+        bgValue.setText(hasBgImage() ? "已设置 ›" : "纯黑 ›");
+        srcValue.setText(dataSrcText() + " ›");
+        unitValue.setText("mmol".equals(p.getString("unit", "mmol")) ? "mmol/L ›" : "mg/dL ›");
+        offsetRow.box.setVisibility(ottai() ? View.VISIBLE : View.GONE);
+        String offsetText = String.format(Locale.US, "%.2f", p.getFloat("offset", 0f));
+        offsetRow.value.setText(offsetText + " ›");
+        if (offsetValue != null) {
+            offsetValue.setText(offsetText);
+        }
+        notifyValue.setText(notifyText() + " ›");
+        alwaysValue.setText(p.getBoolean("wf_always_on", false) ? "开 ›" : "关 ›");
+        whiteValue.setText(whiteText() + " ›");
+        dockValue.setText(dockText() + " ›");
+        parentalValue.setText(ParentalControl.enabled(p) ? "开 ›" : "关 ›");
+        fontValue.setText(fontText() + " ›");
+
+        String title = st.name
+                + (starTheme() ? " · 星光模式 " + (p.getBoolean("wf_star_mode", false) ? "开" : "关") : "");
+        previewTitle.setText(title);
+        previewSub.setText(FaceDrawer.summary(this));
+        previewStrip.invalidate();
+
+        updateBgInfo();
+        if (clockView != null) {
+            clockView.invalidate();
+        }
+    }
+
+    private String whiteText() {
+        Set<String> set = p.getStringSet("wf_drawer_apps", null);
+        return set == null || set.isEmpty() ? "全部" : set.size() + " 个";
+    }
+
+    private String dockText() {
+        String saved = p.getString("wf_dock_list", "");
+        return saved.isEmpty() ? "默认" : saved.split("\\|").length + " 个";
+    }
+
+    private String fontText() {
+        int i = uiFontIdx();
+        return i == 0 ? "标准" : i == 1 ? "大" : "特大";
+    }
+
+    private void toggleStarMode() {
+        if (!starTheme()) {
+            return;
+        }
+        p.edit().putBoolean("wf_star_mode", !p.getBoolean("wf_star_mode", false)).apply();
+        refreshAll();
+    }
+
+    private void toggleUnit() {
+        p.edit().putString("unit",
+                "mmol".equals(p.getString("unit", "mmol")) ? "mgdl" : "mmol").apply();
+        refreshAll();
+    }
+
+    private void cycleNotify() {
+        String cur = p.getString("wf_notify", "off");
+        String next = "off".equals(cur) ? "silent" : "silent".equals(cur) ? "alert" : "off";
+        p.edit().putString("wf_notify", next).apply();
+        NotificationHelper.refresh(this);
+        refreshAll();
+    }
+
+    private void toggleAlwaysOn() {
+        p.edit().putBoolean("wf_always_on", !p.getBoolean("wf_always_on", false)).apply();
+        updateKeepScreen();
+        refreshAll();
+    }
+
+    private void cycleFont() {
+        p.edit().putInt("wf_ui_font_idx", (uiFontIdx() + 1) % UI_FONT_LEVELS.length).apply();
+        rebuildUi();
+    }
+
+    /** 跳转系统"主屏幕应用"设置页；无此页面时提示按 Home 键选择 */
+    private void setAsHome() {
+        try {
+            startActivity(new Intent(android.provider.Settings.ACTION_HOME_SETTINGS));
+        } catch (Throwable t) {
+            Toast.makeText(this, "无主屏幕设置页：请按 Home 键，在弹出选择框中选「控糖表盘」",
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private boolean isDefaultHome() {
+        try {
+            Intent home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
+            android.content.pm.ResolveInfo ri = getPackageManager().resolveActivity(home, 0);
+            return ri != null && ri.activityInfo != null
+                    && getPackageName().equals(ri.activityInfo.packageName);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    // ---------------- 子页 ----------------
+
+    private LinearLayout buildSubBox() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundColor(Color.BLACK);
+        box.setPadding(dp(8), dp(46), dp(8), dp(6));
+
+        subTitle = new TextView(this);
+        subTitle.setTextColor(Color.WHITE);
+        subTitle.setTextSize(17 * uiFont());
+        subTitle.setPadding(dp(4), 0, 0, dp(4));
+        box.addView(subTitle);
+
+        ScrollView sv = new ScrollView(this);
+        subContent = new LinearLayout(this);
+        subContent.setOrientation(LinearLayout.VERTICAL);
+        sv.addView(subContent, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        box.addView(sv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        Button back = btn("返回");
+        back.setOnClickListener(v -> closeSub());
+        box.addView(back, wide());
+        return box;
+    }
+
+    private void openSub(String title, View content) {
+        subTitle.setText(title);
+        subContent.removeAllViews();
+        subContent.addView(content, wide());
+        subBox.setVisibility(View.VISIBLE);
+        settingsPage.setVisibility(View.GONE);
+        dock.setVisibility(View.GONE);
+    }
+
+    private void closeSub() {
+        subBox.setVisibility(View.GONE);
+        bgInfo = null;
+        settingsPage.setVisibility(clockMode ? View.GONE : View.VISIBLE);
+        updateDockVisibility();
+    }
+
+    /** 背景子页：更换图 / 显示模式（铺满·完整）/ 方位键微调 / 恢复纯黑 */
+    private void openBgSub() {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setPadding(0, 0, 0, dp(6));
+
+        bgInfo = hint("");
+        c.addView(bgInfo);
+
+        Button pick = btn("更换背景图");
+        pick.setOnClickListener(v -> pickBgImage());
+        c.addView(pick, gapWide());
+
+        Button mode = btn(bgModeLabel());
+        mode.setOnClickListener(v -> {
+            p.edit().putString("wf_bg_mode",
+                    "cover".equals(p.getString("wf_bg_mode", "cover")) ? "contain" : "cover").apply();
+            mode.setText(bgModeLabel());
             updateBgInfo();
             clockView.invalidate();
         });
-        pv.addView(bgMode, wide());
-        bgInfo = hint("");
-        pv.addView(bgInfo);
-        pv.addView(title("调整背景位置（铺满模式生效）"));
+        c.addView(mode, gapWide());
+
+        c.addView(title("位置微调（铺满模式生效，步进 5%）"));
         LinearLayout posRow = new LinearLayout(this);
         posRow.setOrientation(LinearLayout.HORIZONTAL);
         Button bLeft = btn("◀");
@@ -336,194 +731,84 @@ public class MainActivity extends Activity {
         posRow.addView(bRight, row());
         posRow.addView(bUp, row());
         posRow.addView(bDown, row());
-        pv.addView(posRow, wide());
-        Button resetPos = btn("重置背景位置");
+        c.addView(posRow, gapWide());
+
+        Button resetPos = btn("重置位置");
         resetPos.setOnClickListener(v -> {
             p.edit().putFloat("wf_bg_dx", 0f).putFloat("wf_bg_dy", 0f).apply();
             clockView.invalidate();
         });
-        pv.addView(resetPos, wide());
-        pv.addView(hint("桌面模式：按 Home 键即回表盘；左右拖动在表盘/应用列表两屏间切换；表盘血糖旁的眼睛图标可隐藏/显示血糖"));
-        previewPage = scrollWrap(pv);
+        c.addView(resetPos, gapWide());
 
-        // 设置页
-        LinearLayout st = new LinearLayout(this);
-        st.setOrientation(LinearLayout.VERTICAL);
-        st.setPadding(dp(8), dp(8), dp(8), 0);
+        Button clear = btn("恢复纯黑背景");
+        clear.setOnClickListener(v -> resetBg());
+        c.addView(clear, gapWide());
 
-        st.addView(title("表盘样式（3 布局 × 4 配色）"));
-        styleValue = btn(styleLabel());
-        styleValue.setOnClickListener(v -> openStyleBox());
-        st.addView(styleValue, wide());
-        st.addView(hint("点开看 12 套缩略图，选中立即生效；背景图优先于样式底色"));
-
-        st.addView(title("数据源"));
-        srcValue = btn("AAPS");
-        srcValue.setOnClickListener(v -> {
-            boolean toOttai = "aaps".equals(p.getString("src", "aaps"));
-            p.edit().putString("src", toOttai ? "ottai" : "aaps").apply();
-            refreshAll();
-        });
-        st.addView(srcValue, wide());
-        st.addView(hint("AAPS: 需在手表 AAPS 配置中启用 Tizen 同步插件；欧态: 原始值需配合偏移"));
-
-        st.addView(title("显示单位"));
-        unitValue = btn("mmol/L");
-        unitValue.setOnClickListener(v -> {
-            boolean toMgdl = "mmol".equals(p.getString("unit", "mmol"));
-            p.edit().putString("unit", toMgdl ? "mgdl" : "mmol").apply();
-            refreshAll();
-        });
-        st.addView(unitValue, wide());
-
-        st.addView(title("偏移（mmol/L，欧态源使用，默认 0）"));
-        LinearLayout offRow = new LinearLayout(this);
-        offRow.setOrientation(LinearLayout.HORIZONTAL);
-        Button minus = btn("-");
-        Button plus = btn("+");
-        offsetValue = btn("0.00");
-        minus.setOnClickListener(v -> stepOffset(-0.1f));
-        plus.setOnClickListener(v -> stepOffset(0.1f));
-        offRow.addView(minus, row());
-        offRow.addView(offsetValue, row());
-        offRow.addView(plus, row());
-        st.addView(offRow, wide());
-
-        st.addView(hint("AAPS 源数值已含固定偏移，此项保持 0 即与 AAPS 显示一致"));
-
-        st.addView(title("界面字号（预览/设置/嗅探）"));
-        fontValue = btn(uiFontLabel());
-        fontValue.setOnClickListener(v -> {
-            p.edit().putInt("wf_ui_font_idx",
-                    (uiFontIdx() + 1) % UI_FONT_LEVELS.length).apply();
-            rebuildUi();
-        });
-        st.addView(fontValue, wide());
-        Button pickDrawer = btn("选择应用（白名单，空=全部）");
-        pickDrawer.setOnClickListener(v -> requireParentPin(() -> openPicker(MODE_DRAWER)));
-        st.addView(pickDrawer, wide());
-
-        st.addView(title("快捷入口（底部一行）"));
-        Button pickDock = btn("选择快捷入口（最多4个）");
-        pickDock.setOnClickListener(v -> requireParentPin(() -> openPicker(MODE_DOCK)));
-        st.addView(pickDock, wide());
-
-        st.addView(title("家长控制"));
-        parentalValue = btn(parentalLabel());
-        parentalValue.setOnClickListener(v -> onParentalClick());
-        st.addView(parentalValue, wide());
-        st.addView(hint("开启后抽屉只显示勾选的应用（全不勾=不显示）；忘记密码点「忘记密码？」用 8 位恢复码重设"));
-
-        st.addView(title("血糖通知（锁屏/通知栏）"));
-        notifyValue = btn(notifyLabel());
-        notifyValue.setOnClickListener(v -> {
-            String cur = p.getString("wf_notify", "off");
-            String next = "off".equals(cur) ? "silent"
-                    : "silent".equals(cur) ? "alert" : "off";
-            p.edit().putString("wf_notify", next).apply();
-            notifyValue.setText(notifyLabel());
-            NotificationHelper.refresh(this);
-        });
-        st.addView(notifyValue, wide());
-        st.addView(hint("静默：通知栏可见，不亮屏不响；提醒：会亮屏弹出；关：不显示"));
-
-        st.addView(title("表盘常亮"));
-        alwaysOnValue = btn(alwaysOnLabel());
-        alwaysOnValue.setOnClickListener(v -> {
-            p.edit().putBoolean("wf_always_on", !p.getBoolean("wf_always_on", false)).apply();
-            alwaysOnValue.setText(alwaysOnLabel());
-            updateKeepScreen();
-        });
-        st.addView(alwaysOnValue, wide());
-        st.addView(hint("关：跟随系统超时熄屏，最省电（默认）；开：表盘一直亮着"));
-
-        settingPage = scrollWrap(st);
-
-        // 嗅探页
-        LinearLayout sn = new LinearLayout(this);
-        sn.setOrientation(LinearLayout.VERTICAL);
-        sniffText = new TextView(this);
-        sniffText.setTextColor(Color.rgb(220, 220, 220));
-        sniffText.setTextSize(12 * uiFont());
-        sniffText.setTypeface(Typeface.MONOSPACE);
-        sniffText.setPadding(dp(6), dp(8), dp(6), dp(8));
-        sn.addView(sniffText, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        sniffPage = scrollWrap(sn);
-
-        box.addView(previewPage, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        box.addView(settingPage, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        box.addView(sniffPage, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        return box;
-    }
-
-    private void show(int idx) {
-        curPage = idx;
-        previewPage.setVisibility(idx == 0 ? View.VISIBLE : View.GONE);
-        settingPage.setVisibility(idx == 1 ? View.VISIBLE : View.GONE);
-        sniffPage.setVisibility(idx == 2 ? View.VISIBLE : View.GONE);
-        refreshAll();
-    }
-
-    /** 界面字号等全局 UI 参数变化后重建整套界面（保持桌面/编辑状态与当前页） */
-    private void rebuildUi() {
-        rootLayout.removeAllViews();
-        buildUi();
-        if (!clockMode) {
-            show(curPage);
-        }
-        refreshAll();
-    }
-
-    private void refreshAll() {
-        boolean aaps = "aaps".equals(p.getString("src", "aaps"));
-        boolean mmol = "mmol".equals(p.getString("unit", "mmol"));
-        srcValue.setText(aaps ? "AAPS" : "欧态");
-        unitValue.setText(mmol ? "mmol/L" : "mg/dL");
-        offsetValue.setText(String.format(java.util.Locale.US, "%.2f", p.getFloat("offset", 0f)));
-        fontValue.setText(uiFontLabel());
-        if (styleValue != null) {
-            styleValue.setText(styleLabel());
-        }
-        if (notifyValue != null) {
-            notifyValue.setText(notifyLabel());
-        }
-        if (alwaysOnValue != null) {
-            alwaysOnValue.setText(alwaysOnLabel());
-        }
-        if (parentalValue != null) {
-            parentalValue.setText(parentalLabel());
-        }
+        openSub("背景", c);
         updateBgInfo();
+    }
+
+    /** 偏移子页：仅欧态数据源出现 */
+    private void openOffsetSub() {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setPadding(0, 0, 0, dp(6));
+        c.addView(hint("仅欧态数据源生效（步进 0.1，范围 -2.00 ~ +5.00）；"
+                + "AAPS 源数值已含固定偏移，保持 0 即与 AAPS 一致"));
+
+        LinearLayout r = new LinearLayout(this);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        Button minus = btn("-0.1");
+        minus.setOnClickListener(v -> stepOffset(-0.1f));
+        offsetValue = btn(String.format(Locale.US, "%.2f", p.getFloat("offset", 0f)));
+        offsetValue.setEnabled(false);
+        // 中间是只读数值，压暗一档与两侧按钮区分
+        GradientDrawable valBg = new GradientDrawable();
+        valBg.setColor(Color.rgb(26, 26, 30));
+        valBg.setCornerRadius(dp(10));
+        offsetValue.setBackground(valBg);
+        offsetValue.setTextColor(Color.rgb(198, 198, 204));
+        Button plus = btn("+0.1");
+        plus.setOnClickListener(v -> stepOffset(0.1f));
+        r.addView(minus, row());
+        r.addView(offsetValue, row());
+        r.addView(plus, row());
+        c.addView(r, gapWide());
+        openSub("偏移", c);
+    }
+
+    /** 广播原文（原「嗅探」整页收进诊断子页） */
+    private void openSniffSub() {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setPadding(0, 0, 0, dp(6));
+
+        TextView t = new TextView(this);
         String sniff = p.getString("sniff", null);
-        sniffText.setText(sniff == null
+        t.setText(sniff == null
                 ? "尚未收到广播\n\n检查：1) AAPS 配置启用 Tizen 同步插件\n2) 或欧态 app 是否在发数据\n收到下一次血糖读数后此页出现原文"
                 : sniff);
-        if (clockView != null) {
-            clockView.invalidate();
-        }
+        t.setTextColor(Color.rgb(214, 214, 216));
+        t.setTextSize(12 * uiFont());
+        t.setTypeface(Typeface.MONOSPACE);
+        t.setPadding(dp(6), dp(8), dp(6), dp(8));
+        c.addView(t);
+        openSub("广播原文", c);
     }
 
     private void stepOffset(float d) {
         float v = Math.round((p.getFloat("offset", 0f) + d) * 100f) / 100f;
-        if (v < -2f) v = -2f;
-        if (v > 5f) v = 5f;
+        if (v < -2f) {
+            v = -2f;
+        }
+        if (v > 5f) {
+            v = 5f;
+        }
         p.edit().putFloat("offset", v).apply();
         refreshAll();
     }
 
-    /** 跳转系统"主屏幕应用"设置页；无此页面时提示按 Home 键选择 */
-    private void setAsHome() {
-        try {
-            startActivity(new Intent(android.provider.Settings.ACTION_HOME_SETTINGS));
-        } catch (Throwable t) {
-            Toast.makeText(this, "无主屏幕设置页：请按 Home 键，在弹出选择框中选「血糖表盘」",
-                    Toast.LENGTH_LONG).show();
-        }
-    }
+    // ---------------- 双屏翻页 ----------------
 
     /** 双屏翻页吸附：按当前滚动位置回弹到表盘屏或应用屏 */
     private void snapPager() {
@@ -547,10 +832,18 @@ public class MainActivity extends Activity {
     private void nudgeBg(float dx, float dy) {
         float x = p.getFloat("wf_bg_dx", 0f) + dx;
         float y = p.getFloat("wf_bg_dy", 0f) + dy;
-        if (x < -0.4f) x = -0.4f;
-        if (x > 0.4f) x = 0.4f;
-        if (y < -0.4f) y = -0.4f;
-        if (y > 0.4f) y = 0.4f;
+        if (x < -0.4f) {
+            x = -0.4f;
+        }
+        if (x > 0.4f) {
+            x = 0.4f;
+        }
+        if (y < -0.4f) {
+            y = -0.4f;
+        }
+        if (y > 0.4f) {
+            y = 0.4f;
+        }
         p.edit().putFloat("wf_bg_dx", x).putFloat("wf_bg_dy", y).apply();
         clockView.invalidate();
     }
@@ -558,12 +851,13 @@ public class MainActivity extends Activity {
     /**
      * 底部快捷启动行：优先用用户配置（wf_dock_list，竖线分隔包名），
      * 未配置时探测默认候选（AAPS 包名随 fork 不同，逐个探测）。
+     * 版式对齐设计稿：40dp 高、12dp 圆角、黑色 45% 底衬、15sp 文字。
      */
     private LinearLayout buildDock() {
         LinearLayout d = new LinearLayout(this);
         d.setOrientation(LinearLayout.HORIZONTAL);
         d.setGravity(Gravity.CENTER);
-        d.setPadding(dp(4), 0, dp(4), dp(2));
+        d.setPadding(dp(4), 0, dp(4), dp(8));
 
         for (String[] e : dockEntries()) {
             final Intent launch;
@@ -580,13 +874,18 @@ public class MainActivity extends Activity {
             t.setText(e[0]);
             t.setTextColor(Color.rgb(210, 210, 210));
             t.setTextSize(15);
-            t.setPadding(dp(12), dp(10), dp(12), dp(10));
+            t.setGravity(Gravity.CENTER);
+            t.setPadding(dp(12), 0, dp(12), 0);
+            t.setMinHeight(dp(40));
+            t.setMinimumHeight(dp(40));
             // 半透明底衬，浅色表盘/背景图上也能看清
-            android.graphics.drawable.GradientDrawable chip =
-                    new android.graphics.drawable.GradientDrawable();
-            chip.setColor(Color.argb(110, 0, 0, 0));
+            GradientDrawable chip = new GradientDrawable();
+            chip.setColor(Color.argb(115, 0, 0, 0));
             chip.setCornerRadius(dp(12));
             t.setBackground(chip);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(40));
+            lp.setMargins(dp(3), 0, dp(3), 0);
             t.setOnClickListener(v -> {
                 // 家长模式下打开系统设置需验证，避免从快捷入口绕过白名单
                 if (SYS_SETTINGS.equals(e[1]) && ParentalControl.enabled(p)) {
@@ -595,7 +894,7 @@ public class MainActivity extends Activity {
                     launchIntent(f);
                 }
             });
-            d.addView(t);
+            d.addView(t, lp);
         }
         return d;
     }
@@ -645,6 +944,7 @@ public class MainActivity extends Activity {
         rootLayout.addView(dock, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM));
+        updateDockVisibility();
     }
 
     // ---------------- 应用抽屉 ----------------
@@ -851,6 +1151,7 @@ public class MainActivity extends Activity {
         list.add(pkg);
         p.edit().putString("wf_dock_list", String.join("|", list)).apply();
         rebuildDock();
+        refreshAll();
         Toast.makeText(this, "已固定到快捷入口", Toast.LENGTH_SHORT).show();
     }
 
@@ -879,7 +1180,7 @@ public class MainActivity extends Activity {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setBackgroundColor(Color.BLACK);
-        box.setPadding(dp(8), dp(44), dp(8), dp(8));
+        box.setPadding(dp(8), dp(46), dp(8), dp(8));
         pickerTitle = new TextView(this);
         pickerTitle.setTextColor(Color.WHITE);
         pickerTitle.setTextSize(16 * uiFont());
@@ -901,7 +1202,7 @@ public class MainActivity extends Activity {
         row.addView(save, row());
         // 固定底栏高度，避免应用数量多时被列表挤压
         box.addView(row, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(54)));
         return box;
     }
 
@@ -934,7 +1235,8 @@ public class MainActivity extends Activity {
                 ? "家长模式：只显示勾选的应用，全不勾则抽屉为空"
                 : "不勾选任何应用时抽屉显示全部"));
         pickerBox.setVisibility(View.VISIBLE);
-        mainBox.setVisibility(View.GONE);
+        settingsPage.setVisibility(View.GONE);
+        subBox.setVisibility(View.GONE);
         rebuildDrawerPage();
         dock.setVisibility(View.GONE);
     }
@@ -995,27 +1297,26 @@ public class MainActivity extends Activity {
 
     private void closePicker() {
         pickerBox.setVisibility(View.GONE);
-        mainBox.setVisibility(clockMode ? View.GONE : View.VISIBLE);
+        settingsPage.setVisibility(clockMode ? View.GONE : View.VISIBLE);
         updateDockVisibility();
+        refreshAll();
     }
 
-    // ---------------- 表盘样式 ----------------
-
-    private String styleLabel() {
-        return "表盘样式：" + FaceStyle.current(p).name;
-    }
+    // ---------------- 表盘主题 ----------------
 
     private LinearLayout buildStyleBox() {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setBackgroundColor(Color.BLACK);
-        box.setPadding(dp(8), dp(44), dp(8), dp(8));
+        box.setPadding(dp(8), dp(46), dp(8), dp(8));
         TextView t = new TextView(this);
-        t.setText("选择表盘样式");
+        t.setText("选择表盘主题");
         t.setTextColor(Color.WHITE);
-        t.setTextSize(16 * uiFont());
-        t.setPadding(0, 0, 0, dp(6));
+        t.setTextSize(17 * uiFont());
+        t.setPadding(dp(4), 0, 0, dp(4));
         box.addView(t);
+        box.addView(hint("4 套成套设计：版式、配色、装饰一起定；旧版 12 套样式已合并"));
+
         ScrollView sv = new ScrollView(this);
         styleGrid = new LinearLayout(this);
         styleGrid.setOrientation(LinearLayout.VERTICAL);
@@ -1031,17 +1332,17 @@ public class MainActivity extends Activity {
     private void openStyleBox() {
         rebuildStyleGrid();
         styleBox.setVisibility(View.VISIBLE);
-        mainBox.setVisibility(View.GONE);
+        settingsPage.setVisibility(View.GONE);
         dock.setVisibility(View.GONE);
     }
 
     private void closeStyleBox() {
         styleBox.setVisibility(View.GONE);
-        mainBox.setVisibility(clockMode ? View.GONE : View.VISIBLE);
+        settingsPage.setVisibility(clockMode ? View.GONE : View.VISIBLE);
         updateDockVisibility();
     }
 
-    /** 12 套样式两列网格，缩略图由 FaceDrawer 用同一渲染器绘制 */
+    /** 2 × 2 四宫格，缩略图是缓存后的 Bitmap，选中只重绘边框 */
     private void rebuildStyleGrid() {
         styleGrid.removeAllViews();
         GridLayout grid = new GridLayout(this);
@@ -1050,55 +1351,59 @@ public class MainActivity extends Activity {
             LinearLayout cell = new LinearLayout(this);
             cell.setOrientation(LinearLayout.VERTICAL);
             cell.setGravity(Gravity.CENTER_HORIZONTAL);
-            cell.setPadding(dp(2), dp(2), dp(2), dp(8));
-            cell.addView(new StylePreview(this, st),
+            cell.setPadding(dp(4), dp(4), dp(4), dp(10));
+            cell.addView(new Thumb(this, st),
                     new LinearLayout.LayoutParams(dp(86), dp(105)));
             TextView name = new TextView(this);
             name.setText(st.name);
-            name.setTextSize(12 * uiFont());
+            name.setTextSize(13 * uiFont());
             name.setTextColor(st.id.equals(FaceStyle.current(p).id)
-                    ? Color.rgb(76, 175, 80) : Color.rgb(170, 170, 170));
-            name.setPadding(0, dp(4), 0, 0);
+                    ? Color.rgb(76, 175, 80) : Color.rgb(160, 160, 166));
+            name.setPadding(0, dp(5), 0, 0);
             cell.addView(name);
             cell.setOnClickListener(v -> applyStyle(st));
             GridLayout.LayoutParams lp = new GridLayout.LayoutParams();
             lp.width = 0;
             lp.height = GridLayout.LayoutParams.WRAP_CONTENT;
             lp.columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f);
+            lp.setMargins(dp(6), dp(4), dp(6), dp(4));
             grid.addView(cell, lp);
         }
-        styleGrid.addView(grid);
+        styleGrid.addView(grid, wide());
     }
 
-    private void applyStyle(FaceStyle s) {
-        p.edit().putString("wf_face_style", s.id).apply();
-        if (styleValue != null) {
-            styleValue.setText(styleLabel());
+    private Bitmap thumb(FaceStyle st, int w, int h) {
+        String key = st.id + "@" + w + "x" + h;
+        Bitmap b = thumbs.get(key);
+        if (b == null && w > 0 && h > 0) {
+            b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            FaceDrawer.drawPreview(new Canvas(b), st);
+            thumbs.put(key, b);
         }
-        if (clockView != null) {
-            clockView.invalidate();
-        }
-        closeStyleBox();
-        Toast.makeText(this, "已应用 " + s.name, Toast.LENGTH_SHORT).show();
+        return b;
     }
 
-    /** 样式缩略图：圆角裁切 + 选中描边 */
-    private class StylePreview extends View {
+    private class Thumb extends View {
         private final FaceStyle style;
 
-        StylePreview(Activity a, FaceStyle style) {
+        Thumb(Activity a, FaceStyle st) {
             super(a);
-            this.style = style;
+            this.style = st;
         }
 
         @Override
         protected void onDraw(Canvas canvas) {
-            float r = dp(10);
+            int w = getWidth(), h = getHeight();
+            Bitmap b = thumb(style, w, h);
+            if (b == null) {
+                return;
+            }
+            float r = dp(8);
             Path clip = new Path();
-            clip.addRoundRect(new RectF(0, 0, getWidth(), getHeight()), r, r, Path.Direction.CW);
+            clip.addRoundRect(new RectF(0, 0, w, h), r, r, Path.Direction.CW);
             canvas.save();
             canvas.clipPath(clip);
-            FaceDrawer.drawPreview(canvas, style);
+            canvas.drawBitmap(b, 0, 0, null);
             canvas.restore();
 
             Paint border = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -1106,8 +1411,28 @@ public class MainActivity extends Activity {
             border.setStrokeWidth(dp(2));
             border.setColor(style.id.equals(FaceStyle.current(p).id)
                     ? Color.rgb(76, 175, 80) : Color.rgb(70, 70, 74));
-            canvas.drawRoundRect(new RectF(dp(1), dp(1), getWidth() - dp(1), getHeight() - dp(1)),
+            canvas.drawRoundRect(new RectF(dp(1), dp(1), w - dp(1), h - dp(1)),
                     r, r, border);
+        }
+    }
+
+    private void applyStyle(FaceStyle s) {
+        p.edit().putString("wf_face_style", s.id).apply();
+        closeStyleBox();
+        rebuildSettings();
+        Toast.makeText(this, "已应用 " + s.name, Toast.LENGTH_SHORT).show();
+    }
+
+    /** 顶部实时预览：直接复用表盘渲染器，按 preview 模式绘制 */
+    private class PreviewStrip extends View {
+        PreviewStrip(Activity a) {
+            super(a);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            FaceDrawer.drawPreview(canvas, FaceStyle.current(p),
+                    starTheme() && p.getBoolean("wf_star_mode", false));
         }
     }
 
@@ -1175,6 +1500,7 @@ public class MainActivity extends Activity {
         FaceDrawer.invalidateBg();
         clockView.invalidate();
         updateBgInfo();
+        refreshAll();
         int[] sz = FaceDrawer.bgPixelSize(this);
         Toast.makeText(this, sz == null ? "背景已更换"
                 : "背景已更换（" + sz[0] + "×" + sz[1] + "）", Toast.LENGTH_SHORT).show();
@@ -1251,16 +1577,8 @@ public class MainActivity extends Activity {
         p.edit().remove("wf_bg").apply();
         FaceDrawer.invalidateBg();
         clockView.invalidate();
-        updateBgInfo();
+        refreshAll();
         Toast.makeText(this, "已恢复纯黑背景", Toast.LENGTH_SHORT).show();
-    }
-
-    /** 页面内容套 ScrollView，竖向可滑动（设置/嗅探内容超出屏幕） */
-    private ScrollView scrollWrap(LinearLayout content) {
-        ScrollView sv = new ScrollView(this);
-        sv.addView(content, new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        return sv;
     }
 
     // ---------------- 家长控制 ----------------
@@ -1394,7 +1712,7 @@ public class MainActivity extends Activity {
         pinForgot.setVisibility(forgot ? View.VISIBLE : View.GONE);
         updatePinDots();
         pinBox.setVisibility(View.VISIBLE);
-        mainBox.setVisibility(View.GONE);
+        settingsPage.setVisibility(View.GONE);
         dock.setVisibility(View.GONE);
         long lock = ParentalControl.lockRemainMs(p);
         if (lock > 0) {
@@ -1543,7 +1861,7 @@ public class MainActivity extends Activity {
         pinOk = null;
         pinAfter = null;
         pinFirst = null;
-        mainBox.setVisibility(clockMode ? View.GONE : View.VISIBLE);
+        settingsPage.setVisibility(clockMode ? View.GONE : View.VISIBLE);
         updateDockVisibility();
     }
 
@@ -1561,10 +1879,14 @@ public class MainActivity extends Activity {
             closePinPad();
             return;
         }
+        if (subBox != null && subBox.getVisibility() == View.VISIBLE) {
+            closeSub();
+            return;
+        }
         super.onBackPressed();
     }
 
-    // ---------------- 控件工具 ----------------
+    // ---------------- 表盘 View ----------------
 
     private class ClockView extends View {
 
@@ -1580,11 +1902,22 @@ public class MainActivity extends Activity {
                     return true;
                 }
 
-                /** 点眼睛图标隐藏/显示血糖 */
+                /** 眼睛图标隐藏/显示血糖；星环轻触临时显示数字 8 秒 */
                 @Override
                 public boolean onSingleTapConfirmed(MotionEvent e) {
-                    if (FaceDrawer.eyeRect().contains(e.getX(), e.getY())) {
+                    int hit = FaceDrawer.hit(e.getX(), e.getY());
+                    if (hit == FaceDrawer.HIT_EYE) {
                         toggleBgHide();
+                        return true;
+                    }
+                    if (hit == FaceDrawer.HIT_STAR) {
+                        FaceDrawer.revealStar();
+                        clockView.invalidate();
+                        ui.postDelayed(() -> {
+                            if (clockView != null) {
+                                clockView.invalidate();
+                            }
+                        }, 8_200L);
                         return true;
                     }
                     return false;
@@ -1594,7 +1927,7 @@ public class MainActivity extends Activity {
 
         @Override
         protected void onDraw(android.graphics.Canvas canvas) {
-            FaceDrawer.draw(canvas, getContext(), true);
+            FaceDrawer.draw(canvas, getContext());
         }
 
         /** 表盘左右滑动呼出应用抽屉 */
@@ -1615,14 +1948,23 @@ public class MainActivity extends Activity {
         }
     }
 
+    // ---------------- 控件工具 ----------------
+
     private Button btn(String text) {
         Button b = new Button(this);
         b.setText(text);
-        b.setTextSize(16 * uiFont());
+        b.setTextSize(18 * uiFont());
         b.setAllCaps(false);
-        b.setMinHeight(dp(44));
-        b.setMinimumHeight(dp(44));
-        b.setPadding(dp(6), dp(6), dp(6), dp(6));
+        b.setMinHeight(dp(48));
+        b.setMinimumHeight(dp(48));
+        b.setPadding(dp(8), dp(4), dp(8), dp(4));
+        // 与设置行同一套深色圆角外观（默认灰底在暗色界面里太跳）
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.rgb(40, 40, 44));
+        bg.setCornerRadius(dp(10));
+        b.setBackground(bg);
+        b.setTextColor(Color.rgb(230, 230, 232));
+        b.setStateListAnimator(null);
         return b;
     }
 
@@ -1631,16 +1973,16 @@ public class MainActivity extends Activity {
         t.setText(text);
         t.setTextColor(Color.GRAY);
         t.setTextSize(14 * uiFont());
-        t.setPadding(0, dp(10), 0, dp(2));
+        t.setPadding(dp(4), dp(12), 0, dp(4));
         return t;
     }
 
     private TextView hint(String text) {
         TextView t = new TextView(this);
         t.setText(text);
-        t.setTextColor(Color.rgb(120, 120, 120));
+        t.setTextColor(Color.rgb(120, 120, 126));
         t.setTextSize(12 * uiFont());
-        t.setPadding(0, dp(4), 0, 0);
+        t.setPadding(dp(4), dp(6), dp(4), dp(2));
         return t;
     }
 
@@ -1653,6 +1995,12 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
     }
 
+    private LinearLayout.LayoutParams gapWide() {
+        LinearLayout.LayoutParams lp = wide();
+        lp.setMargins(0, dp(4), 0, dp(4));
+        return lp;
+    }
+
     private int uiFontIdx() {
         return p.getInt("wf_ui_font_idx", 0);
     }
@@ -1661,19 +2009,9 @@ public class MainActivity extends Activity {
         return UI_FONT_LEVELS[Math.min(uiFontIdx(), UI_FONT_LEVELS.length - 1)];
     }
 
-    private String uiFontLabel() {
-        int i = uiFontIdx();
-        return i == 0 ? "界面字号：标准" : i == 1 ? "界面字号：大" : "界面字号：特大";
-    }
-
-    private String notifyLabel() {
+    private String notifyText() {
         String m = p.getString("wf_notify", "off");
-        return "血糖通知：" + ("off".equals(m) ? "关"
-                : "silent".equals(m) ? "静默（不亮屏）" : "提醒（亮屏）");
-    }
-
-    private String alwaysOnLabel() {
-        return "表盘常亮：" + (p.getBoolean("wf_always_on", false) ? "开" : "关");
+        return "off".equals(m) ? "关" : "silent".equals(m) ? "静默" : "提醒";
     }
 
     /** 编辑界面或用户开启「表盘常亮」时才持有屏幕常亮，否则交给系统超时熄屏 */
@@ -1692,14 +2030,13 @@ public class MainActivity extends Activity {
         return pm == null || pm.isInteractive();
     }
 
+    /** 背景显示模式只剩两态：铺满（裁剪）/ 完整显示（留边）；拉伸已删除 */
     private String bgModeLabel() {
         String m = p.getString("wf_bg_mode", "cover");
-        String name = "cover".equals(m) ? "铺满全屏（裁剪）"
-                : "contain".equals(m) ? "完整显示（留边）" : "拉伸铺满（变形）";
-        return "背景显示模式：" + name;
+        return "显示模式：" + ("contain".equals(m) ? "完整显示（留边）" : "铺满全屏（裁剪）");
     }
 
-    /** 预览页背景诊断：实际像素尺寸 + 模式 + 缩放比，用于判断选进来的图是否被图库缩成缩略图 */
+    /** 背景诊断：实际像素尺寸 + 模式 + 缩放比，判断选进来的图是否被图库缩成缩略图 */
     private void updateBgInfo() {
         if (bgInfo == null) {
             return;
@@ -1710,21 +2047,17 @@ public class MainActivity extends Activity {
             return;
         }
         String m = p.getString("wf_bg_mode", "cover");
-        if ("stretch".equals(m)) {
-            bgInfo.setText(String.format(Locale.US, "背景：%d×%d / 拉伸（变形）", sz[0], sz[1]));
-            return;
-        }
         int w = clockView != null ? clockView.getWidth() : 0;
         int h = clockView != null ? clockView.getHeight() : 0;
         if (w <= 0 || h <= 0) {
             w = getResources().getDisplayMetrics().widthPixels;
             h = getResources().getDisplayMetrics().heightPixels;
         }
-        float s = "cover".equals(m)
-                ? Math.max(w / (float) sz[0], h / (float) sz[1])
-                : Math.min(w / (float) sz[0], h / (float) sz[1]);
+        float s = "contain".equals(m)
+                ? Math.min(w / (float) sz[0], h / (float) sz[1])
+                : Math.max(w / (float) sz[0], h / (float) sz[1]);
         bgInfo.setText(String.format(Locale.US, "背景：%d×%d / %s / 缩放 %.2f",
-                sz[0], sz[1], "cover".equals(m) ? "铺满" : "完整", s));
+                sz[0], sz[1], "contain".equals(m) ? "完整" : "铺满", s));
     }
 
     private int dp(int v) {
