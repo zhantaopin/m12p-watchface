@@ -9,6 +9,7 @@ import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.os.BatteryManager;
@@ -21,40 +22,387 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * 表盘绘制：按 {@link FaceStyle} 输出 3 种布局（纵向 / 双栏 / 圆环）× 4 套配色。
- * 适配任意尺寸（按画布短边缩放），设计基准 368x448。
+ * 表盘绘制入口。
+ * 设计基准 368×448：unit = min(w/368, h/448)，在 368×448 屏上 unit=1、设计值即实际像素，
+ * 其他尺寸按比例居中（不再用 shortSide/448，避免被屏幕高度拖小）。
+ * 版式固定三段：顶部状态条（日期 / 电量，基线 34）→ 主区 48~392 → 底部 dock 400~440。
  */
 public final class FaceDrawer {
 
-    /** TrendArrow 枚举 text → 符号（与 AAPS core/data TrendArrow.kt 对齐） */
-    private static final Map<String, String> ARROWS = new HashMap<>();
+    /** 设计基准尺寸 */
+    public static final float DW = 368f;
+    public static final float DH = 448f;
 
-    static {
-        ARROWS.put("TripleUp", "↑↑");
-        ARROWS.put("DoubleUp", "↑↑");
-        ARROWS.put("SingleUp", "↑");
-        ARROWS.put("FortyFiveUp", "↗");
-        ARROWS.put("Flat", "→");
-        ARROWS.put("FortyFiveDown", "↘");
-        ARROWS.put("SingleDown", "↓");
-        ARROWS.put("DoubleDown", "↓↓");
-        ARROWS.put("TripleDown", "↓↓");
-        ARROWS.put("NONE", "?");
-    }
+    /** 命中结果 */
+    public static final int HIT_NONE = 0;
+    public static final int HIT_EYE = 1;
+    public static final int HIT_STAR = 2;
+
+    /** 眼睛图标中心（设计坐标），热区 48×48 */
+    public static final float EYE_CX = 330f;
+    public static final float EYE_CY = 330f;
+    private static final float EYE_HOT = 24f;
+
+    /** 星愿星环命中区：半径外扩 20 */
+    private static final float STAR_CX = 184f;
+    private static final float STAR_CY = 292f;
+    private static final float STAR_R = 80f;
+
+    static final Paint.Align CENTER = Paint.Align.CENTER;
+    static final Paint.Align LEFT = Paint.Align.LEFT;
+    static final Paint.Align RIGHT = Paint.Align.RIGHT;
+
+    private static final Typeface LIGHT = Typeface.create("sans-serif-light", Typeface.NORMAL);
+    private static final Typeface MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
+    /** 常规字重（Theme 里画 IOB/COB 用） */
+    static final Typeface REGULAR = Typeface.DEFAULT;
+
+    /** 复用对象：避免每帧 new Paint/RectF/Path */
+    private static final Path sPath = new Path();
+    private static final RectF sTmp = new RectF();
+    private static final RectF sEyeRect = new RectF();  // 设计坐标
+    private static final RectF sStarRect = new RectF();
+
+    private static final SimpleDateFormat TIME_FMT =
+            new SimpleDateFormat("HH:mm", Locale.getDefault());
+    private static final SimpleDateFormat DATE_FMT =
+            new SimpleDateFormat("M月d日 E", Locale.CHINA);
+
+    private static Bitmap sBg;
+    private static String sBgKey;
+
+    private static int sBattery = -1;
+    private static long sBatteryAt;
+
+    /** 星环轻触后临时显示数字的截止时间（星光模式覆盖 8 秒） */
+    private static long sRevealUntil;
+
+    private static float sUnit = 1f;
+    private static float sOffX;
+    private static float sOffY;
 
     private FaceDrawer() {
     }
 
-    /** 背景图静态缓存：key = 路径+文件时间戳，避免每分钟重绘反复解码 */
-    private static Bitmap sBg;
-    private static String sBgKey;
-
-    /** 眼睛图标命中区域（每次 draw 更新，供点击隐藏/显示血糖） */
-    private static final RectF sEyeRect = new RectF();
-
-    public static RectF eyeRect() {
-        return sEyeRect;
+    /** 趋势枚举 → 箭头符号，未知返回 ?（通知栏也会用到） */
+    public static String arrowText(String name) {
+        if (name == null) {
+            return "?";
+        }
+        switch (name) {
+            case "TripleUp":
+                return "↑↑↑";
+            case "DoubleUp":
+                return "↑↑";
+            case "SingleUp":
+                return "↑";
+            case "FortyFiveUp":
+                return "↗";
+            case "Flat":
+                return "→";
+            case "FortyFiveDown":
+                return "↘";
+            case "SingleDown":
+                return "↓";
+            case "DoubleDown":
+                return "↓↓";
+            case "TripleDown":
+                return "↓↓↓";
+            default:
+                return "?";
+        }
     }
+
+    /** 星环轻触：临时显示血糖数字 8 秒（覆盖星光模式） */
+    public static void revealStar() {
+        sRevealUntil = System.currentTimeMillis() + 8_000L;
+    }
+
+    /** 命中判定：先眼睛后星环，坐标为表盘 View 像素 */
+    public static int hit(float x, float y) {
+        if (sUnit <= 0f) {
+            return HIT_NONE;
+        }
+        float dx = (x - sOffX) / sUnit;
+        float dy = (y - sOffY) / sUnit;
+        if (sEyeRect.contains(dx, dy)) {
+            return HIT_EYE;
+        }
+        if (sStarRect.contains(dx, dy)) {
+            return HIT_STAR;
+        }
+        return HIT_NONE;
+    }
+
+    /** 桌面时钟：读真实数据绘制 */
+    public static void draw(Canvas c, Context ctx) {
+        SharedPreferences p = ctx.getSharedPreferences("wf", Context.MODE_PRIVATE);
+        FaceStyle style = FaceStyle.current(p);
+        int w = c.getWidth(), h = c.getHeight();
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        drawBackground(c, ctx, p, style, w, h, paint);
+        sUnit = Math.min(w / DW, h / DH);
+        sOffX = (w - DW * sUnit) / 2f;
+        sOffY = (h - DH * sUnit) / 2f;
+        sEyeRect.set(EYE_CX - EYE_HOT, EYE_CY - EYE_HOT, EYE_CX + EYE_HOT, EYE_CY + EYE_HOT);
+        sStarRect.set(STAR_CX - STAR_R - 20, STAR_CY - STAR_R - 20,
+                STAR_CX + STAR_R + 20, STAR_CY + STAR_R + 20);
+        c.save();
+        c.translate(sOffX, sOffY);
+        c.scale(sUnit, sUnit);
+        style.theme.draw(c, paint, style, Data.load(p, battery(ctx)), false);
+        c.restore();
+    }
+
+    /** 缩略图：固定样例数据、不读背景图，不写入命中区 */
+    public static void drawPreview(Canvas c, FaceStyle style) {
+        drawPreview(c, style, false);
+    }
+
+    /** 预览：starHide 用于让设置页顶部预览条与「星光模式」状态一致 */
+    public static void drawPreview(Canvas c, FaceStyle style, boolean starHide) {
+        int w = c.getWidth(), h = c.getHeight();
+        float u = Math.min(w / DW, h / DH);
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        paint.setColor(style.bg);
+        c.drawRect(0, 0, w, h, paint);
+        c.save();
+        c.translate((w - DW * u) / 2f, (h - DH * u) / 2f);
+        c.scale(u, u);
+        Data d = Data.sample();
+        d.starHide = starHide;
+        style.theme.draw(c, paint, style, d, true);
+        c.restore();
+    }
+
+    /** 当前数据的一句话摘要（设置页预览条用） */
+    public static String summary(Context ctx) {
+        SharedPreferences p = ctx.getSharedPreferences("wf", Context.MODE_PRIVATE);
+        Data d = Data.load(p, battery(ctx));
+        String bg = d.hasBg
+                ? (d.mmol ? String.format(Locale.US, "%.1f", d.shown) + " mmol/L"
+                : String.valueOf((int) Math.round(d.shown)) + " mg/dL")
+                : "未收到血糖";
+        String age = d.hasBg ? " · " + d.ageText : "";
+        String bat = d.battery >= 0 ? " · 电量 " + d.battery + "%" : "";
+        return bg + age + bat;
+    }
+
+    // ---------------- 部件（供 Theme 调用，设计坐标） ----------------
+
+    /** 顶部状态条：左日期、右电量，四套主题共用 */
+    static void statusBar(Canvas c, Paint p, FaceStyle s, Data d) {
+        txt(c, p, d.date, 22, 34, 20, s.sub, Typeface.DEFAULT, LEFT);
+        txt(c, p, d.battery >= 0 ? d.battery + "%" : "?", 346, 34, 20,
+                batteryColor(s, d), Typeface.DEFAULT, RIGHT);
+    }
+
+    /** 时间：light 字重，大字号收紧字距 */
+    static void time(Canvas c, Paint p, FaceStyle s, String text, float x, float y,
+                     float size, Paint.Align align) {
+        drawText(c, p, text, x, y, size, s.fg, LIGHT, align, -0.02f);
+    }
+
+    /** 血糖数字 + 独立趋势箭头，整组水平居中；低血糖/陈旧数据强制显示 */
+    static void value(Canvas c, Paint p, FaceStyle s, Data d, float cx, float base,
+                      float size, boolean showArrow) {
+        value(c, p, s, d, cx, base, size, showArrow, 0.44f);
+    }
+
+    /** arrowScale 用于星愿：环内宽度有限，箭头要略小才不贴环 */
+    static void value(Canvas c, Paint p, FaceStyle s, Data d, float cx, float base,
+                      float size, boolean showArrow, float arrowScale) {
+        if (!d.hasBg) {
+            txt(c, p, "未收到血糖", cx, base, 28, s.meta, MEDIUM, CENTER);
+            return;
+        }
+        if (d.hidden || (d.starHide && !d.low && !d.stale)) {
+            return;
+        }
+        int color = d.valueColor(s);
+        if (d.stale) {
+            color = withAlpha(color, 150);
+        }
+        String v = d.valueText();
+        p.setTypeface(MEDIUM);
+        p.setTextSize(size);
+        p.setTextAlign(LEFT);
+        p.setLetterSpacing(-0.01f);
+        p.setStyle(Paint.Style.FILL);
+        float vw = p.measureText(v);
+        float arrowSize = size * arrowScale;
+        float gap = size * 0.16f;
+        float total = showArrow ? vw + gap + arrowSize * 0.95f : vw;
+        float left = cx - total / 2f;
+        p.setColor(color);
+        c.drawText(v, left, base, p);
+        p.setLetterSpacing(0f);
+        if (showArrow) {
+            trendArrow(c, p, left + vw + gap, base - size * 0.13f, arrowSize, d.arrow, color);
+        }
+    }
+
+    /** 时效：刚刚 / N′前（>15 分钟即为陈旧数据，数字会被强制显示） */
+    static void age(Canvas c, Paint p, FaceStyle s, Data d, float x, float y, float size) {
+        if (!d.hasBg || d.hidden) {
+            return;
+        }
+        txt(c, p, d.ageText, x, y, size, s.sub, Typeface.DEFAULT, CENTER);
+    }
+
+    /** IOB · COB（已去掉 IOB/COB 前缀文字） */
+    static void iob(Canvas c, Paint p, FaceStyle s, Data d, float x, float y, float size) {
+        if (!d.hasBg || d.hidden) {
+            return;
+        }
+        txt(c, p, d.iobLine(), x, y, size, s.dim, Typeface.DEFAULT, CENTER);
+    }
+
+    /** 眼睛图标（隐私开关），热区 48×48 由 draw() 写入 */
+    static void eye(Canvas c, Paint p, FaceStyle s, Data d, boolean preview) {
+        if (preview) {
+            return;
+        }
+        int color = withAlpha(s.meta, 140);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(1.6f);
+        p.setColor(color);
+        sTmp.set(EYE_CX - 13, EYE_CY - 8, EYE_CX + 13, EYE_CY + 8);
+        c.drawOval(sTmp, p);
+        p.setStyle(Paint.Style.FILL);
+        c.drawCircle(EYE_CX, EYE_CY, 4f, p);
+        if (d.hidden) {
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(1.6f);
+            c.drawLine(EYE_CX - 14, EYE_CY + 10, EYE_CX + 14, EYE_CY - 10, p);
+            p.setStyle(Paint.Style.FILL);
+        }
+    }
+
+    /** < 3.0 时屏幕边缘柔光呼吸：按分钟相位，不做逐帧动画 */
+    static void lowGlow(Canvas c, Paint p, FaceStyle s, Data d) {
+        if (!d.severe) {
+            return;
+        }
+        float phase = (System.currentTimeMillis() % 60_000L) / 60_000f;
+        float wave = 0.5f + 0.5f * (float) Math.sin(phase * 2 * Math.PI);
+        int base = (int) (34 + 76 * wave);
+        p.setStyle(Paint.Style.STROKE);
+        for (int i = 0; i < 4; i++) {
+            p.setStrokeWidth(13f);
+            p.setColor(withAlpha(s.low, Math.max(6, base - i * 8)));
+            sTmp.set(5 + i * 5, 5 + i * 5, DW - 5 - i * 5, DH - 5 - i * 5);
+            c.drawRoundRect(sTmp, 22, 22, p);
+        }
+        p.setStyle(Paint.Style.FILL);
+    }
+
+    /** 趋势箭头：独立绘制，不拼进数字字符串 */
+    static void trendArrow(Canvas c, Paint p, float x, float baseY, float size,
+                           String name, int color) {
+        float angle;
+        int chevrons = 1;
+        if ("Flat".equals(name)) {
+            angle = 0;
+        } else if ("FortyFiveUp".equals(name)) {
+            angle = -45;
+        } else if ("SingleUp".equals(name)) {
+            angle = -90;
+        } else if ("FortyFiveDown".equals(name)) {
+            angle = 45;
+        } else if ("SingleDown".equals(name)) {
+            angle = 90;
+        } else if ("DoubleUp".equals(name)) {
+            angle = -90;
+            chevrons = 2;
+        } else if ("TripleUp".equals(name)) {
+            angle = -90;
+            chevrons = 3;
+        } else if ("DoubleDown".equals(name)) {
+            angle = 90;
+            chevrons = 2;
+        } else if ("TripleDown".equals(name)) {
+            angle = 90;
+            chevrons = 3;
+        } else {
+            txt(c, p, "?", x + size * 0.3f, baseY, size, color, MEDIUM, CENTER);
+            return;
+        }
+        float cy = baseY - size * 0.35f;
+        p.setColor(color);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(Math.max(2f, size * 0.1f));
+        p.setStrokeCap(Paint.Cap.ROUND);
+        p.setStrokeJoin(Paint.Join.ROUND);
+
+        float len = size * 0.8f;
+        float head = size * 0.3f;
+        c.save();
+        c.translate(x, cy);
+        c.rotate(angle);
+        sPath.reset();
+        sPath.moveTo(0, 0);
+        sPath.lineTo(len - head * 0.2f, 0);
+        for (int i = 0; i < chevrons; i++) {
+            float bx = len - i * head * 0.85f;
+            sPath.moveTo(bx - head, -head);
+            sPath.lineTo(bx, 0);
+            sPath.lineTo(bx - head, head);
+        }
+        c.drawPath(sPath, p);
+        c.restore();
+        p.setStyle(Paint.Style.FILL);
+        p.setStrokeCap(Paint.Cap.BUTT);
+        p.setStrokeJoin(Paint.Join.MITER);
+    }
+
+    /** 星愿星环点亮颗数：低血糖 0~4、目标 5~16、偏高 17~24 */
+    static int litStars(Data d) {
+        if (!d.hasBg) {
+            return 0;
+        }
+        double v = d.mmolValue;
+        if (v < 3.9) {
+            return Math.max(1, Math.min(4, (int) Math.round(v / 3.9 * 4)));
+        }
+        if (v <= 10) {
+            return 5 + (int) Math.round((v - 3.9) / (10 - 3.9) * 11);
+        }
+        return Math.min(24, 17 + (int) Math.round(Math.min(1.0, (v - 10) / 6.0) * 7));
+    }
+
+    // ---------------- 工具 ----------------
+
+    static void txt(Canvas c, Paint p, String s, float x, float y, float size,
+                    int color, Typeface tf, Paint.Align align) {
+        drawText(c, p, s, x, y, size, color, tf, align, 0f);
+    }
+
+    private static void drawText(Canvas c, Paint p, String s, float x, float y, float size,
+                                 int color, Typeface tf, Paint.Align align, float spacing) {
+        if (s == null || s.isEmpty()) {
+            return;
+        }
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(color);
+        p.setTypeface(tf);
+        p.setTextSize(size);
+        p.setTextAlign(align);
+        p.setLetterSpacing(spacing);
+        c.drawText(s, x, y, p);
+        p.setLetterSpacing(0f);
+        p.setTextAlign(Paint.Align.LEFT);
+    }
+
+    static int withAlpha(int color, int alpha) {
+        return (color & 0x00FFFFFF) | (Math.max(0, Math.min(255, alpha)) << 24);
+    }
+
+    private static int batteryColor(FaceStyle s, Data d) {
+        return d.battery >= 0 && d.battery < 20 ? s.bad : s.sub;
+    }
+
+    // ---------------- 背景 ----------------
 
     /** 换背景后调用，强制下次重绘重新解码 */
     public static void invalidateBg() {
@@ -82,7 +430,11 @@ public final class FaceDrawer {
         return new int[]{o.outWidth, o.outHeight};
     }
 
-    private static Bitmap background(Context ctx) {
+    /**
+     * 背景按目标尺寸采样解码：此前 inSampleSize=1 全尺寸解码，
+     * 一张 1600×1600 的图约占 10MB，且每次换图不回收旧 Bitmap。
+     */
+    private static Bitmap background(Context ctx, int targetW, int targetH) {
         String path = ctx.getSharedPreferences("wf", Context.MODE_PRIVATE)
                 .getString("wf_bg", null);
         if (path == null) {
@@ -92,255 +444,54 @@ public final class FaceDrawer {
         if (!f.exists()) {
             return null;
         }
-        String key = path + ":" + f.lastModified();
-        if (sBg == null || !key.equals(sBgKey)) {
-            BitmapFactory.Options o = new BitmapFactory.Options();
-            o.inSampleSize = 1;
-            sBg = BitmapFactory.decodeFile(path, o);
-            sBgKey = sBg != null ? key : null;
+        String key = path + ":" + f.lastModified() + ":" + targetW + "x" + targetH;
+        if (sBg != null && key.equals(sBgKey)) {
+            return sBg;
         }
-        return sBg;
-    }
-
-    /** 趋势枚举 → 箭头符号，未知返回 ? */
-    public static String arrowText(String name) {
-        String a = ARROWS.get(name);
-        return a != null ? a : "?";
-    }
-
-    /** 桌面时钟：读真实数据按当前样式绘制（reserveBottom=true 时给底部快捷入口留位置） */
-    public static void draw(Canvas c, Context ctx, boolean reserveBottom) {
-        SharedPreferences p = ctx.getSharedPreferences("wf", Context.MODE_PRIVATE);
-        FaceStyle style = FaceStyle.current(p);
-        int w = c.getWidth(), h = c.getHeight();
-        float u = Math.min(w, h) / 448f;
-        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        drawBackground(c, ctx, p, style, w, h, paint);
-        sEyeRect.setEmpty();
-        render(c, paint, style, Data.load(p, battery(ctx)), w, h, u, reserveBottom, false);
-    }
-
-    /** 样式选择页缩略图：固定样例数据、不读背景图 */
-    public static void drawPreview(Canvas c, FaceStyle style) {
-        int w = c.getWidth(), h = c.getHeight();
-        float u = Math.min(w, h) / 448f;
-        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        paint.setColor(style.bg);
-        c.drawRect(0, 0, w, h, paint);
-        render(c, paint, style, Data.sample(), w, h, u, false, true);
-    }
-
-    private static void render(Canvas c, Paint p, FaceStyle s, Data d,
-                               int w, int h, float u, boolean reserveBottom, boolean preview) {
-        if (s.layout == FaceStyle.LAYOUT_B) {
-            layoutB(c, p, s, d, w, h, u, preview);
-        } else if (s.layout == FaceStyle.LAYOUT_C) {
-            layoutC(c, p, s, d, w, h, u, reserveBottom, preview);
-        } else {
-            layoutA(c, p, s, d, w, h, u, reserveBottom, preview);
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(path, bounds);
+        int sample = 1;
+        if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+            int need = Math.max(1, Math.min(targetW, targetH));
+            int side = Math.min(bounds.outWidth, bounds.outHeight);
+            while (side / (sample * 2) >= need) {
+                sample *= 2;
+            }
         }
-    }
-
-    // ---------------- 三种布局 ----------------
-
-    /** A 纵向三段：时间在上、血糖居中、电量底部居中 */
-    private static void layoutA(Canvas c, Paint p, FaceStyle s, Data d,
-                                int w, int h, float u, boolean reserveBottom, boolean preview) {
-        float cx = w / 2f;
-        float timeY = h * 0.24f;
-        txt(c, p, d.time, cx, timeY, 96 * u, s.fg, true, Paint.Align.CENTER);
-        txt(c, p, d.date, cx, timeY + 46 * u, 32 * u, s.sub, false, Paint.Align.CENTER);
-
-        float bgY = h * 0.56f;
-        drawGlucose(c, p, s, d, w, cx, bgY, u, preview, 84);
-        drawGlucoseMeta(c, p, s, d, cx, bgY, u, 24, 20, true);
-
-        float by = reserveBottom ? h - 66 * u : h - 24 * u;
-        drawBattery(c, p, cx, by, u, d.battery, batteryColor(s, d), 24 * u, Paint.Align.CENTER);
-    }
-
-    /** B 双栏卡片：时间左上、电量右上、分割线、血糖主区、IOB/COB 底部左右 */
-    private static void layoutB(Canvas c, Paint p, FaceStyle s, Data d,
-                                int w, int h, float u, boolean preview) {
-        float left = 24 * u;
-        float timeY = h * 0.20f;
-        txt(c, p, d.time, left, timeY, 72 * u, s.fg, true, Paint.Align.LEFT);
-        txt(c, p, d.date, left, timeY + 30 * u, 24 * u, s.sub, false, Paint.Align.LEFT);
-        drawBattery(c, p, w - 20 * u, h * 0.155f, u, d.battery,
-                batteryColor(s, d), 22 * u, Paint.Align.RIGHT);
-
-        // 分割线
-        p.setStyle(Paint.Style.STROKE);
-        p.setStrokeWidth(Math.max(1f, 1.5f * u));
-        p.setColor(withAlpha(s.meta, 90));
-        c.drawLine(20 * u, h * 0.31f, w - 20 * u, h * 0.31f, p);
-        p.setStyle(Paint.Style.FILL);
-
-        float bgY = h * 0.56f;
-        drawGlucose(c, p, s, d, w, w / 2f, bgY, u, preview, 84);
-        // IOB/COB 已在底部左右分列，这里只画时效/Delta
-        drawGlucoseMeta(c, p, s, d, w / 2f, bgY, u, 22, 18, false);
-
-        // IOB / COB 底部左右分列
-        float metaY = h * 0.83f;
-        if (d.iobText != null && d.cobText != null) {
-            txt(c, p, d.iobText, w * 0.26f, metaY, 22 * u, s.meta, false, Paint.Align.CENTER);
-            txt(c, p, d.cobText, w * 0.74f, metaY, 22 * u, s.meta, false, Paint.Align.CENTER);
-        } else if (d.iobText != null || d.cobText != null) {
-            txt(c, p, d.iobText != null ? d.iobText : d.cobText,
-                    w / 2f, metaY, 22 * u, s.meta, false, Paint.Align.CENTER);
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inSampleSize = sample;
+        Bitmap next = BitmapFactory.decodeFile(path, o);
+        Bitmap old = sBg;
+        sBg = next;
+        sBgKey = next != null ? key : null;
+        if (old != null && old != next) {
+            old.recycle();
         }
-    }
-
-    /** C 圆环聚焦：时间收进顶部圆环，血糖在环下，电量底部居中 */
-    private static void layoutC(Canvas c, Paint p, FaceStyle s, Data d,
-                                int w, int h, float u, boolean reserveBottom, boolean preview) {
-        float cx = w / 2f;
-        float cy = h * 0.22f;
-        float r = 104 * u;
-
-        p.setStyle(Paint.Style.STROKE);
-        p.setStrokeWidth(Math.max(1f, 2.5f * u));
-        p.setColor(s.fg);
-        c.drawCircle(cx, cy, r, p);
-
-        // 12 个刻度，12 点位置用主色点缀
-        p.setStrokeWidth(Math.max(1f, 2f * u));
-        for (int i = 0; i < 12; i++) {
-            double a = Math.toRadians(i * 30.0);
-            float cos = (float) Math.cos(a), sin = (float) Math.sin(a);
-            p.setColor(i == 0 ? s.good : withAlpha(s.sub, 150));
-            c.drawLine(cx + cos * r, cy + sin * r,
-                    cx + cos * (r - 6 * u), cy + sin * (r - 6 * u), p);
-        }
-        p.setStyle(Paint.Style.FILL);
-
-        txt(c, p, d.time, cx, cy + 22 * u, 60 * u, s.fg, true, Paint.Align.CENTER);
-        txt(c, p, d.date, cx, cy + 44 * u, 20 * u, s.sub, false, Paint.Align.CENTER);
-
-        float bgY = h * 0.56f;
-        drawGlucose(c, p, s, d, w, cx, bgY, u, preview, 84);
-        drawGlucoseMeta(c, p, s, d, cx, bgY, u, 22, 18, true);
-
-        float by = reserveBottom ? h - 66 * u : h - 24 * u;
-        drawBattery(c, p, cx, by, u, d.battery, batteryColor(s, d), 22 * u, Paint.Align.CENTER);
-    }
-
-    // ---------------- 绘制部件 ----------------
-
-    /** 血糖大字（含眼睛图标与隐私隐藏） */
-    private static void drawGlucose(Canvas c, Paint p, FaceStyle s, Data d,
-                                    float w, float cx, float bgY, float u, boolean preview,
-                                    float valueSize) {
-        if (!d.hasBg) {
-            txt(c, p, "未收到血糖", cx, bgY, 28 * u, s.meta, false, Paint.Align.CENTER);
-            return;
-        }
-        drawEye(c, w, bgY, u, d.hidden, s.meta, preview);
-        if (d.hidden) {
-            return;
-        }
-        txt(c, p, d.valueText(), cx, bgY, valueSize * u, d.valueColor(s),
-                true, Paint.Align.CENTER);
-    }
-
-    /** 血糖下方的时效 / Delta / IOB / COB */
-    private static void drawGlucoseMeta(Canvas c, Paint p, FaceStyle s, Data d,
-                                        float cx, float bgY, float u,
-                                        float line2Size, float iobSize, boolean showIob) {
-        if (!d.hasBg || d.hidden) {
-            return;
-        }
-        txt(c, p, d.line2(), cx, bgY + 38 * u, line2Size * u, s.meta,
-                false, Paint.Align.CENTER);
-        if (showIob && d.iobCob() != null) {
-            txt(c, p, d.iobCob(), cx, bgY + 68 * u, iobSize * u, s.meta,
-                    false, Paint.Align.CENTER);
-        }
-    }
-
-    /** 眼睛图标：血糖块右上角，点击隐藏/显示血糖（闭眼态加斜线） */
-    private static void drawEye(Canvas c, float w, float bgY, float u,
-                                boolean hidden, int color, boolean preview) {
-        float ew = 40 * u, eh = 28 * u;
-        float left = w - 14 * u - ew, top = bgY - 54 * u;
-        if (!preview) {
-            sEyeRect.set(left, top, left + ew, top + eh);
-        }
-        Paint ep = new Paint(Paint.ANTI_ALIAS_FLAG);
-        ep.setColor(color);
-        ep.setStyle(Paint.Style.STROKE);
-        ep.setStrokeWidth(3 * u);
-        c.drawOval(new RectF(left, top, left + ew, top + eh), ep);
-        ep.setStyle(Paint.Style.FILL);
-        c.drawCircle(left + ew / 2f, top + eh / 2f, 5 * u, ep);
-        if (hidden) {
-            ep.setStyle(Paint.Style.STROKE);
-            c.drawLine(left - 2 * u, top + eh + 2 * u,
-                    left + ew + 2 * u, top - 2 * u, ep);
-        }
-    }
-
-    /** 电池图标 + 百分比；align 决定整组相对 anchorX 的对齐方式 */
-    private static void drawBattery(Canvas c, Paint p, float anchorX, float baseline, float u,
-                                    int pct, int color, float fontSize, Paint.Align align) {
-        String label = pct >= 0 ? pct + "%" : "?";
-        p.setTextSize(fontSize);
-        p.setTypeface(Typeface.DEFAULT);
-        float tw = p.measureText(label);
-        float ih = fontSize * 0.62f;
-        float iw = ih * 2.05f;
-        float gap = fontSize * 0.3f;
-        float cap = ih * 0.14f;
-        float gw = iw + cap + gap + tw;
-        float left = align == Paint.Align.CENTER ? anchorX - gw / 2f
-                : align == Paint.Align.RIGHT ? anchorX - gw : anchorX;
-        float top = baseline - fontSize * 0.72f;
-
-        p.setColor(color);
-        p.setStyle(Paint.Style.STROKE);
-        p.setStrokeWidth(Math.max(1f, 1.5f * u));
-        float bodyRight = left + iw;
-        c.drawRoundRect(new RectF(left, top, bodyRight, top + ih), ih * 0.25f, ih * 0.25f, p);
-        c.drawRect(bodyRight, top + ih * 0.28f, bodyRight + cap, top + ih * 0.72f, p);
-
-        if (pct > 0) {
-            float pad = Math.max(1f, 1.2f * u);
-            float fw = (iw - pad * 2) * Math.min(100, pct) / 100f;
-            p.setStyle(Paint.Style.FILL);
-            c.drawRect(left + pad, top + pad, left + pad + fw, top + ih - pad, p);
-        }
-        p.setStyle(Paint.Style.FILL);
-        p.setTextAlign(Paint.Align.LEFT);
-        c.drawText(label, bodyRight + cap + gap, baseline, p);
+        return next;
     }
 
     private static void drawBackground(Canvas c, Context ctx, SharedPreferences p,
                                        FaceStyle style, int w, int h, Paint paint) {
-        Bitmap bg = background(ctx);
+        Bitmap bg = background(ctx, w, h);
         paint.setStyle(Paint.Style.FILL);
         if (bg != null) {
+            // stretch（拉伸变形）已在 V3 删除，历史值一律按 cover 处理
             String mode = p.getString("wf_bg_mode", "cover");
             paint.setColor(Color.BLACK);
             c.drawRect(0, 0, w, h, paint);
             paint.setFilterBitmap(true);
             float bw = bg.getWidth(), bh = bg.getHeight();
-            if ("stretch".equals(mode)) {
-                // 拉伸铺满：宽高独立缩放，整张图都在屏内，代价是比例变形
-                c.drawBitmap(bg, null, new RectF(0, 0, w, h), paint);
-            } else {
-                boolean cover = !"contain".equals(mode);
-                float s = cover ? Math.max(w / bw, h / bh) : Math.min(w / bw, h / bh);
-                float dw = bw * s, dh = bh * s;
-                float offX = (w - dw) / 2f;
-                float offY = (h - dh) / 2f;
-                if (cover) {
-                    offX += p.getFloat("wf_bg_dx", 0f) * w;
-                    offY += p.getFloat("wf_bg_dy", 0f) * h;
-                }
-                // 必须按缩放后的目标矩形绘制；此前按原尺寸贴图，导致只显示左上角一块
-                c.drawBitmap(bg, null, new RectF(offX, offY, offX + dw, offY + dh), paint);
+            boolean cover = !"contain".equals(mode);
+            float s = cover ? Math.max(w / bw, h / bh) : Math.min(w / bw, h / bh);
+            float dw = bw * s, dh = bh * s;
+            float offX = (w - dw) / 2f;
+            float offY = (h - dh) / 2f;
+            if (cover) {
+                offX += p.getFloat("wf_bg_dx", 0f) * w;
+                offY += p.getFloat("wf_bg_dy", 0f) * h;
             }
+            c.drawBitmap(bg, null, new RectF(offX, offY, offX + dw, offY + dh), paint);
             paint.setFilterBitmap(false);
         } else {
             paint.setColor(style.bg);
@@ -348,56 +499,48 @@ public final class FaceDrawer {
         }
     }
 
-    // ---------------- 工具 ----------------
+    // ---------------- 电池 ----------------
 
-    private static void txt(Canvas c, Paint p, String s, float x, float y, float size,
-                            int color, boolean bold, Paint.Align align) {
-        p.setColor(color);
-        p.setTypeface(bold ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-        p.setTextSize(size);
-        p.setTextAlign(align);
-        c.drawText(s, x, y, p);
-    }
-
-    private static int withAlpha(int color, int alpha) {
-        return (color & 0x00FFFFFF) | (alpha << 24);
-    }
-
-    private static int batteryColor(FaceStyle s, Data d) {
-        return d.battery >= 0 && d.battery < 20 ? s.bad : s.meta;
-    }
-
+    /** 电池百分比：缓存 60 秒，避免每帧 registerReceiver(null) */
     private static int battery(Context ctx) {
+        long now = System.currentTimeMillis();
+        if (sBattery >= 0 && now - sBatteryAt < 60_000L) {
+            return sBattery;
+        }
         try {
             Intent it = ctx.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
-            if (it == null) {
-                return -1;
+            if (it != null) {
+                int level = it.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+                int scale = it.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
+                sBattery = level >= 0 && scale > 0 ? level * 100 / scale : -1;
+                sBatteryAt = now;
             }
-            int level = it.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
-            int scale = it.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
-            return level >= 0 && scale > 0 ? level * 100 / scale : -1;
-        } catch (Throwable t) {
-            return -1;
+        } catch (Throwable ignored) {
+            // 读不到时保留上一次的值
         }
+        return sBattery;
     }
 
+    // ---------------- 数据快照 ----------------
+
     /** 一次绘制所需的数据快照（真实数据或缩略图样例） */
-    private static final class Data {
-        String time, date, arrow;
-        boolean hasBg, hidden, mmol, hasDelta;
-        double mmolValue, shown;
-        long ageMin;
-        String deltaText;
+    static final class Data {
+        String time, date, arrow, ageText;
         String iobText, cobText;
+        boolean hasBg, hidden, starHide, mmol, low, severe, stale;
+        double mmolValue, shown;
         int battery;
 
         static Data load(SharedPreferences p, int battery) {
             Data d = new Data();
             Date now = new Date();
-            d.time = new SimpleDateFormat("HH:mm", Locale.getDefault()).format(now);
-            d.date = new SimpleDateFormat("M月d日 E", Locale.CHINA).format(now);
+            d.time = TIME_FMT.format(now);
+            d.date = DATE_FMT.format(now);
             d.battery = battery;
             d.hidden = p.getBoolean("wf_bg_hide", false);
+            d.starHide = p.getBoolean("wf_star_mode", false)
+                    && FaceStyle.current(p).theme == Theme.STARWISH
+                    && System.currentTimeMillis() >= sRevealUntil;
             d.hasBg = p.contains("bg_mgdl");
             if (!d.hasBg) {
                 return d;
@@ -410,62 +553,57 @@ public final class FaceDrawer {
             d.mmolValue = effMgdl / 18.0;
             d.mmol = "mmol".equals(p.getString("unit", "mmol"));
             d.shown = d.mmol ? d.mmolValue : effMgdl;
-            d.arrow = arrowText(p.getString("bg_arrow", "NONE"));
-            d.ageMin = (System.currentTimeMillis() - p.getLong("bg_time", 0)) / 60000L;
-            d.hasDelta = p.getBoolean("bg_has_delta", false);
-            if (d.hasDelta) {
-                double deltaMgdl = p.getFloat("bg_delta", 0) + (fromAaps ? 0 : offsetMmol * 18);
-                d.deltaText = d.mmol
-                        ? String.format(Locale.US, "%+.1f", deltaMgdl / 18.0)
-                        : String.format(Locale.US, "%+.0f", deltaMgdl);
-            }
+            d.arrow = p.getString("bg_arrow", "NONE");
+            long ageMin = (System.currentTimeMillis() - p.getLong("bg_time", 0)) / 60_000L;
+            d.ageText = ageMin < 1 ? "刚刚" : ageMin + "′前";
+            d.stale = ageMin > 15;
+            d.low = d.mmolValue <= 3.9;
+            d.severe = d.mmolValue < 3.0;
             float iob = p.getFloat("iob", -1);
             float cob = p.getFloat("cob", -1);
+            // 前缀文字已删除，只留数值与单位
             if (iob >= 0) {
-                d.iobText = "IOB " + String.format(Locale.US, "%.1fU", iob);
+                d.iobText = String.format(Locale.US, "%.1fU", iob);
             }
             if (cob >= 0) {
-                d.cobText = "COB " + String.format(Locale.US, "%.0fg", cob);
+                d.cobText = String.format(Locale.US, "%.0fg", cob);
             }
             return d;
         }
 
         static Data sample() {
             Data d = new Data();
-            d.time = "19:52";
-            d.date = "11月22日 周日";
+            d.time = "10:24";
+            d.date = "12月12日 周六";
             d.hasBg = true;
             d.mmol = true;
-            d.mmolValue = 6.4;
-            d.shown = 6.4;
-            d.arrow = "↑";
-            d.hasDelta = true;
-            d.deltaText = "+0.3";
-            d.ageMin = 12;
-            d.iobText = "IOB 1.2U";
-            d.cobText = "COB 15g";
+            d.mmolValue = 6.8;
+            d.shown = 6.8;
+            d.arrow = "FortyFiveUp";
+            d.ageText = "3′前";
+            d.iobText = "1.2U";
+            d.cobText = "15g";
             d.battery = 78;
             return d;
         }
 
         String valueText() {
-            return (mmol ? String.format(Locale.US, "%.1f", shown)
-                    : String.valueOf((int) Math.round(shown))) + " " + arrow;
+            return mmol ? String.format(Locale.US, "%.1f", shown)
+                    : String.valueOf((int) Math.round(shown));
         }
 
         int valueColor(FaceStyle s) {
-            return mmolValue < 3.9 || mmolValue > 13.9 ? s.bad : s.good;
-        }
-
-        String line2() {
-            return hasDelta ? deltaText + "  " + ageMin + "分钟前" : ageMin + "分钟前";
-        }
-
-        String iobCob() {
-            if (iobText == null) {
-                return cobText;
+            if (mmolValue < 3.9) {
+                return s.low;
             }
-            return cobText == null ? iobText : iobText + "  " + cobText;
+            return mmolValue > 13.9 ? s.bad : s.good;
+        }
+
+        String iobLine() {
+            if (iobText != null && cobText != null) {
+                return iobText + " · " + cobText;
+            }
+            return iobText != null ? iobText : cobText;
         }
     }
 }

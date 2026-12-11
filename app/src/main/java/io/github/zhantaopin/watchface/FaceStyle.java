@@ -3,64 +3,62 @@ package io.github.zhantaopin.watchface;
 import android.content.SharedPreferences;
 
 /**
- * 表盘样式：3 种布局 × 4 套配色，共 12 套内置。
- * 选中项的 id 存入 prefs "wf_face_style"，重启后保留。
+ * 表盘主题数据：4 套成套设计（配色 + 版式 + 装饰绑定在一起），
+ * 不再是 v2.3 的「3 布局 × 4 配色 = 12 套换色」。
+ * 选中项 id 存入 prefs "wf_face_style"；v2.3 的旧 id（a_0、c_3 等）统一回退曜石黑。
  */
 public final class FaceStyle {
 
-    public static final int LAYOUT_A = 0; // 纵向三段：时间在上、血糖居中、电量在下
-    public static final int LAYOUT_B = 1; // 双栏卡片：时间/电量置顶，分割线分区
-    public static final int LAYOUT_C = 2; // 圆环聚焦：时间收进圆环
-
     public final String id;
     public final String name;
-    public final int layout;
+    public final Theme theme;
     public final int bg;   // 无背景图时的底色
     public final int fg;   // 时间/主文字
-    public final int sub;  // 日期
-    public final int meta; // 时效/IOB/电量等次要信息
-    public final int good; // 血糖正常
-    public final int bad;  // 血糖超范围
+    public final int sub;  // 日期/电量/时效
+    public final int meta; // 次要说明
+    public final int dim;  // IOB/COB 等最弱信息
+    public final int good; // 正常区间
+    public final int bad;  // 偏高
+    public final int low;  // 偏低（冷色，与偏高明显区分）
+    public final int star; // 星愿星点色
 
-    private FaceStyle(String id, String name, int layout,
-                      int bg, int fg, int sub, int meta, int good, int bad) {
+    private FaceStyle(String id, String name, Theme theme, int bg, int fg, int sub,
+                      int meta, int dim, int good, int bad, int low, int star) {
         this.id = id;
         this.name = name;
-        this.layout = layout;
+        this.theme = theme;
         this.bg = bg;
         this.fg = fg;
         this.sub = sub;
         this.meta = meta;
+        this.dim = dim;
         this.good = good;
         this.bad = bad;
+        this.low = low;
+        this.star = star;
     }
 
-    /** 每套配色：底色 / 主文字 / 日期 / 次要 / 正常 / 超范围 */
-    private static final int[][] PALETTES = {
-            {0xFF000000, 0xFFEBEBEB, 0xFFCCCCCC, 0xFFA0A0A0, 0xFF00C853, 0xFFFF5252},
-            {0xFF1C1C1E, 0xFFF2F2F2, 0xFFC7C7CC, 0xFF9A9A9E, 0xFF4CAF50, 0xFFFF6B6B},
-            {0xFFF2F2F2, 0xFF1C1C1E, 0xFF3A3A3C, 0xFF6B6B70, 0xFF2E7D32, 0xFFC62828},
-            {0xFF000000, 0xFF9BE15D, 0xFF7FB84A, 0xFF5C8A3A, 0xFF9BE15D, 0xFFFF8A65},
-    };
-    private static final String[] PALETTE_NAMES = {"深空黑", "石墨灰", "奶白", "夜光绿"};
-    private static final String[] LAYOUT_NAMES = {"纵向", "双栏", "圆环"};
-    private static final String[] LAYOUT_IDS = {"a", "b", "c"};
+    /** 曜石黑：日常默认，纯黑底最高对比 */
+    public static final FaceStyle OBSIDIAN = new FaceStyle("obsidian", "曜石黑", Theme.OBSIDIAN,
+            0xFF000000, 0xFFF2F2F2, 0xFF8E8E93, 0xFF8E8E93, 0xFF6E6E73,
+            0xFF4CAF50, 0xFFFF6B6B, 0xFF64B5F6, 0xFF4CAF50);
 
-    public static final FaceStyle[] ALL = build();
+    /** 星愿：薰衣草紫，猫耳 + 星环 + 珍珠垂坠 */
+    public static final FaceStyle STARWISH = new FaceStyle("starwish", "星愿", Theme.STARWISH,
+            0xFF17142B, 0xFFF1F0FF, 0xFFA9A2D0, 0xFFA9A2D0, 0xFF8C84B8,
+            0xFFB9A6FF, 0xFFFF9EC4, 0xFF8FD3FF, 0xFFB9A6FF);
 
-    private static FaceStyle[] build() {
-        FaceStyle[] out = new FaceStyle[LAYOUT_NAMES.length * PALETTE_NAMES.length];
-        int i = 0;
-        for (int l = 0; l < LAYOUT_NAMES.length; l++) {
-            for (int c = 0; c < PALETTE_NAMES.length; c++) {
-                int[] pal = PALETTES[c];
-                out[i++] = new FaceStyle(LAYOUT_IDS[l] + "_" + c,
-                        LAYOUT_NAMES[l] + " · " + PALETTE_NAMES[c],
-                        l, pal[0], pal[1], pal[2], pal[3], pal[4], pal[5]);
-            }
-        }
-        return out;
-    }
+    /** 奶白：白天户外，浅底深字 */
+    public static final FaceStyle CREAM = new FaceStyle("cream", "奶白", Theme.CREAM,
+            0xFFF4F4F6, 0xFF1C1C1E, 0xFF6B6B70, 0xFF6B6B70, 0xFF8A8A90,
+            0xFF2E7D32, 0xFFC62828, 0xFF1565C0, 0xFF2E7D32);
+
+    /** 夜光：夜间低亮，荧光绿环 */
+    public static final FaceStyle NIGHT = new FaceStyle("night", "夜光", Theme.NIGHT,
+            0xFF000000, 0xFF9BE15D, 0xFF6E9440, 0xFF6E9440, 0xFF55702F,
+            0xFF9BE15D, 0xFFFFB74D, 0xFF4FC3F7, 0xFF9BE15D);
+
+    public static final FaceStyle[] ALL = {OBSIDIAN, STARWISH, CREAM, NIGHT};
 
     public static FaceStyle byId(String id) {
         if (id != null) {
@@ -70,10 +68,10 @@ public final class FaceStyle {
                 }
             }
         }
-        return ALL[0];
+        return OBSIDIAN;
     }
 
     public static FaceStyle current(SharedPreferences p) {
-        return byId(p.getString("wf_face_style", ALL[0].id));
+        return byId(p.getString("wf_face_style", OBSIDIAN.id));
     }
 }
