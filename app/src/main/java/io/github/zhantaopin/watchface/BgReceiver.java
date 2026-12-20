@@ -61,16 +61,20 @@ public class BgReceiver extends BroadcastReceiver {
         if (mgdl <= 0) {
             return;
         }
-        ed.putFloat("bg_mgdl", (float) mgdl);
-        ed.putLong("bg_time", time > 0 ? time : System.currentTimeMillis());
-        ed.putString("bg_arrow", arrow == null ? "NONE" : arrow);
+        ed.putFloat("aaps_mgdl", (float) mgdl);
+        ed.putLong("aaps_time", time > 0 ? time : System.currentTimeMillis());
+        ed.putString("aaps_arrow", arrow == null ? "NONE" : arrow);
         if (!Double.isNaN(delta)) {
-            ed.putFloat("bg_delta", (float) delta);
+            ed.putFloat("aaps_delta", (float) delta);
         }
-        ed.putBoolean("bg_has_delta", !Double.isNaN(delta));
-        ed.putFloat("iob", Double.isNaN(iob) ? -1f : (float) iob);
-        ed.putFloat("cob", Double.isNaN(cob) ? -1f : (float) cob);
-        ed.putString("bg_src", "aaps");
+        if (!Double.isNaN(iob)) {
+            ed.putFloat("iob", (float) iob);
+            ed.putLong("iob_time", System.currentTimeMillis());
+        }
+        if (!Double.isNaN(cob)) {
+            ed.putFloat("cob", (float) cob);
+            ed.putLong("cob_time", System.currentTimeMillis());
+        }
         ed.putString("sniff", "AAPS status\n"
                 + "glucoseMgdl=" + mgdl + "\n"
                 + "slopeArrow=" + arrow + "\n"
@@ -111,10 +115,9 @@ public class BgReceiver extends BroadcastReceiver {
             if (mgdl <= 0) {
                 return;
             }
-            ed.putFloat("bg_mgdl", (float) mgdl);
-            ed.putLong("bg_time", date > 0 ? date : System.currentTimeMillis());
-            ed.putString("bg_arrow", dir);
-            ed.putString("bg_src", "ottai");
+            ed.putFloat("ott_mgdl", (float) mgdl);
+            ed.putLong("ott_time", date > 0 ? date : System.currentTimeMillis());
+            ed.putString("ott_arrow", dir);
         } catch (Exception ignored) {
             // JSON 解析失败保留旧数据
         }

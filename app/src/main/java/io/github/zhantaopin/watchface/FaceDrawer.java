@@ -541,26 +541,23 @@ public final class FaceDrawer {
             d.starHide = p.getBoolean("wf_star_mode", false)
                     && FaceStyle.current(p).theme == Theme.STARWISH
                     && System.currentTimeMillis() >= sRevealUntil;
-            d.hasBg = p.contains("bg_mgdl");
+            d.hasBg = BgData.has(p);
             if (!d.hasBg) {
                 return d;
             }
-            double mgdl = p.getFloat("bg_mgdl", 0);
-            boolean fromAaps = "aaps".equals(p.getString("bg_src", "aaps"));
-            float offsetMmol = p.getFloat("offset", 0f);
-            // AAPS 源已含偏移；欧态源叠加用户偏移
-            double effMgdl = fromAaps ? mgdl : mgdl + offsetMmol * 18.0;
+            double effMgdl = BgData.effMgdl(p);
             d.mmolValue = effMgdl / 18.0;
             d.mmol = "mmol".equals(p.getString("unit", "mmol"));
             d.shown = d.mmol ? d.mmolValue : effMgdl;
-            d.arrow = p.getString("bg_arrow", "NONE");
-            long ageMin = (System.currentTimeMillis() - p.getLong("bg_time", 0)) / 60_000L;
+            d.arrow = BgData.arrow(p);
+            long bgTime = BgData.time(p);
+            long ageMin = (System.currentTimeMillis() - bgTime) / 60_000L;
             d.ageText = ageMin < 1 ? "刚刚" : ageMin + "′前";
             d.stale = ageMin > 15;
             d.low = d.mmolValue <= 3.9;
             d.severe = d.mmolValue < 3.0;
-            float iob = p.getFloat("iob", -1);
-            float cob = p.getFloat("cob", -1);
+            float iob = BgData.iob(p);
+            float cob = BgData.cob(p);
             // 前缀文字已删除，只留数值与单位
             if (iob >= 0) {
                 d.iobText = String.format(Locale.US, "%.1fU", iob);

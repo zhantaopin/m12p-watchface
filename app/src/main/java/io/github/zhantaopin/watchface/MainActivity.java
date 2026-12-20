@@ -18,6 +18,9 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.GestureDetector;
 import android.view.MotionEvent;
@@ -27,6 +30,7 @@ import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.CompoundButton;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.GridLayout;
 import android.widget.HorizontalScrollView;
@@ -75,6 +79,7 @@ public class MainActivity extends Activity {
     private TextView themeValue, starValue, bgValue, srcValue, unitValue, offsetValue,
             notifyValue, alwaysValue, whiteValue, dockValue, parentalValue, fontValue;
     private Row starRow, offsetRow;
+    private TextView nsStatus;
 
     // 表盘主题选择器（缩略图 Bitmap 缓存）
     private LinearLayout styleBox, styleGrid;
@@ -132,6 +137,16 @@ public class MainActivity extends Activity {
                 clockView.invalidate();
             }
             updateKeepScreen();
+            pollNs();
+        }
+    };
+
+    /** Nightscout 轮询：仅前台亮屏时每 60 秒一次 */
+    private final Runnable nsPoll = new Runnable() {
+        @Override
+        public void run() {
+            pollNs();
+            ui.postDelayed(this, 60_000);
         }
     };
 
@@ -139,6 +154,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         p = getSharedPreferences("wf", MODE_PRIVATE);
+        BgData.migrate(p);
         updateKeepScreen();
 
         BgReceiver.uiRefresh = () -> ui.post(this::refreshAll);
@@ -146,6 +162,7 @@ public class MainActivity extends Activity {
         buildUi();
         refreshAll();
         ui.postDelayed(tick, 60_000 - (System.currentTimeMillis() % 60_000) + 100);
+        ui.post(nsPoll);
     }
 
     @Override
@@ -153,11 +170,14 @@ public class MainActivity extends Activity {
         super.onResume();
         registerReceiver(screenOn, new android.content.IntentFilter(Intent.ACTION_SCREEN_ON));
         NotificationHelper.refresh(this);
+        ui.removeCallbacks(nsPoll);
+        ui.post(nsPoll);
     }
 
     @Override
     protected void onPause() {
         super.onPause();
+        ui.removeCallbacks(nsPoll);
         try {
             unregisterReceiver(screenOn);
         } catch (Throwable ignored) {
@@ -447,7 +467,7 @@ public class MainActivity extends Activity {
         bgValue = addRow("背景图", this::openBgSub).value;
 
         header("数据");
-        srcValue = addRow("数据源", this::showSrcHint).value;
+        srcValue = addRow("数据源", this::openSrcSub).value;
         unitValue = addRow("单位", this::toggleUnit).value;
         offsetRow = addRow("偏移", this::openOffsetSub);
         notifyValue = addRow("通知", this::cycleNotify).value;
@@ -462,7 +482,7 @@ public class MainActivity extends Activity {
 
         header("诊断");
         fontValue = addRow("界面字号", this::cycleFont).value;
-        addRow("广播原文", this::openSniffSub).value.setText("查看 ›");
+        addRow("数据原文", this::openSniffSub).value.setText("查看 ›");
 
         refreshAll();
     }
@@ -503,6 +523,10 @@ public class MainActivity extends Activity {
         val.setTextColor(Color.rgb(152, 158, 164));
         val.setTextSize(18 * uiFont());
         val.setGravity(Gravity.END);
+        // 数据源这类长值不换行，超出用省略号，避免把左侧名字挤掉
+        val.setSingleLine(true);
+        val.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        val.setMaxWidth(dp(206));
         r.addView(val);
 
         r.setOnClickListener(v -> {
@@ -520,23 +544,76 @@ public class MainActivity extends Activity {
         return FaceStyle.current(p).theme == Theme.STARWISH;
     }
 
-    private boolean ottai() {
-        return "ottai".equals(p.getString("bg_src", "aaps"));
-    }
-
-    /** 数据源由收到的广播自动判定（AAPS status / 欧态 entries），不可手工切换 */
-    private String dataSrcText() {
-        if (!p.contains("bg_mgdl")) {
+    /** 各源最近一次数据的状态文案（AAPS/欧态看广播时间，NS 看连接结果） */
+    private String srcStatus(String src) {
+        if (BgData.SRC_NS.equals(src)) {
+            if (!NsClient.configured(p)) {
+                return "未配置";
+            }
+            String err = p.getString(NsClient.K_ERR, "");
+            long errAt = p.getLong(NsClient.K_ERR_AT, 0);
+            long okAt = p.getLong(NsClient.K_OK_AT, 0);
+            if (!err.isEmpty() && errAt >= okAt) {
+                return "失败 · " + clockOf(errAt);
+            }
+            if (okAt == 0) {
+                return "等待连接";
+            }
+            return "已连 · " + ageShort(p.getLong("ns_time", 0));
+        }
+        long t = BgData.SRC_OTT.equals(src) ? p.getLong("ott_time", 0) : p.getLong("aaps_time", 0);
+        if (t <= 0) {
             return "未收到";
         }
-        return ottai() ? "欧态" : "AAPS";
+        return "已连 · " + ageShort(t);
     }
 
-    private void showSrcHint() {
-        Toast.makeText(this, ottai()
-                        ? "数据源由广播自动判定：当前来自欧态（需配合偏移）"
-                        : "数据源由广播自动判定：当前来自 AAPS（数值已含固定偏移）",
-                Toast.LENGTH_LONG).show();
+    /** 设置行里的短时效：N′前 / Nh前 / Nd前，避免一行装不下 */
+    private static String ageShort(long ms) {
+        long min = (System.currentTimeMillis() - ms) / 60_000L;
+        if (min < 1) {
+            return "刚刚";
+        }
+        if (min < 100) {
+            return min + "′前";
+        }
+        long h = min / 60;
+        return h < 24 ? h + "h前" : (h / 24) + "d前";
+    }
+
+    private static String clockOf(long ms) {
+        return new java.text.SimpleDateFormat("HH:mm", Locale.US).format(new java.util.Date(ms));
+    }
+
+    /** 设置页「数据源」行：当前选中源 + 它的状态 */
+    private String srcText() {
+        return BgData.name(p) + " · " + srcStatus(BgData.src(p));
+    }
+
+    /** 只在选中 Nightscout 且已配置地址时轮询 */
+    private void pollNs() {
+        if (!BgData.SRC_NS.equals(BgData.src(p)) || !NsClient.configured(p) || NsClient.busy()) {
+            return;
+        }
+        NsClient.fetchAsync(this, (ok, msg) -> {
+            refreshAll();
+            if (nsStatus != null && subBox.getVisibility() == View.VISIBLE) {
+                nsStatus.setText(nsStatusText());
+            }
+        });
+    }
+
+    private String nsStatusText() {
+        String err = p.getString(NsClient.K_ERR, "");
+        long errAt = p.getLong(NsClient.K_ERR_AT, 0);
+        long okAt = p.getLong(NsClient.K_OK_AT, 0);
+        if (!err.isEmpty() && errAt >= okAt) {
+            return "上次失败 " + clockOf(errAt) + "：" + err;
+        }
+        if (okAt == 0) {
+            return "还没连过，点「测试连接」试一下";
+        }
+        return "上次成功 " + clockOf(okAt) + " · " + srcStatus(BgData.SRC_NS);
     }
 
     private boolean hasBgImage() {
@@ -553,9 +630,9 @@ public class MainActivity extends Activity {
         starRow.box.setVisibility(starTheme() ? View.VISIBLE : View.GONE);
         starValue.setText(p.getBoolean("wf_star_mode", false) ? "开 ›" : "关 ›");
         bgValue.setText(hasBgImage() ? "已设置 ›" : "纯黑 ›");
-        srcValue.setText(dataSrcText() + " ›");
+        srcValue.setText(srcText() + " ›");
         unitValue.setText("mmol".equals(p.getString("unit", "mmol")) ? "mmol/L ›" : "mg/dL ›");
-        offsetRow.box.setVisibility(ottai() ? View.VISIBLE : View.GONE);
+        offsetRow.box.setVisibility(BgData.needsOffset(p) ? View.VISIBLE : View.GONE);
         String offsetText = String.format(Locale.US, "%.2f", p.getFloat("offset", 0f));
         offsetRow.value.setText(offsetText + " ›");
         if (offsetValue != null) {
@@ -777,23 +854,190 @@ public class MainActivity extends Activity {
         openSub("偏移", c);
     }
 
-    /** 广播原文（原「嗅探」整页收进诊断子页） */
+    /** 数据源三选一：AAPS 广播 / 欧态广播 / Nightscout 网络 */
+    private void openSrcSub() {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setPadding(0, 0, 0, dp(6));
+        c.addView(hint("表盘只显示选中来源；该源没有数据时显示「未收到血糖」，不会偷偷换成别的源"));
+
+        String cur = BgData.src(p);
+        c.addView(srcOption(BgData.SRC_AAPS, "AAPS", c));
+        c.addView(srcOption(BgData.SRC_OTT, "欧态 OTTAI", c));
+        c.addView(srcOption(BgData.SRC_NS, "Nightscout", c));
+
+        Button cfg = btn(BgData.SRC_NS.equals(cur) ? "Nightscout 地址与 Token" : "配置 Nightscout 地址与 Token");
+        cfg.setOnClickListener(v -> openNsSub());
+        c.addView(cfg, gapWide());
+        openSub("数据源", c);
+    }
+
+    /** 单个数据源选项：名字 + 状态 + 勾选 */
+    private LinearLayout srcOption(String src, String name, LinearLayout parent) {
+        boolean sel = src.equals(BgData.src(p));
+        LinearLayout r = new LinearLayout(this);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setMinimumHeight(dp(54));
+        r.setPadding(dp(12), dp(6), dp(12), dp(6));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(sel ? Color.rgb(30, 43, 33) : Color.rgb(38, 38, 42));
+        bg.setCornerRadius(dp(10));
+        if (sel) {
+            bg.setStroke(dp(1), Color.rgb(76, 175, 80));
+        }
+        r.setBackground(bg);
+
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        TextView t1 = new TextView(this);
+        t1.setText(name);
+        t1.setTextColor(Color.rgb(232, 232, 234));
+        t1.setTextSize(17 * uiFont());
+        TextView t2 = new TextView(this);
+        String type = BgData.SRC_NS.equals(src) ? "网络" : "广播";
+        t2.setText(type + " · " + srcStatus(src)
+                + (BgData.SRC_AAPS.equals(src) ? "" : " · 叠加偏移"));
+        t2.setTextColor(sel ? Color.rgb(111, 212, 122) : Color.rgb(150, 154, 160));
+        t2.setTextSize(12 * uiFont());
+        t2.setPadding(0, dp(2), 0, 0);
+        col.addView(t1);
+        col.addView(t2);
+        r.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView check = new TextView(this);
+        check.setText(sel ? "✓" : "");
+        check.setTextColor(Color.rgb(111, 212, 122));
+        check.setTextSize(18 * uiFont());
+        r.addView(check);
+
+        LinearLayout.LayoutParams lp = wide();
+        lp.setMargins(0, dp(2), 0, dp(2));
+        r.setLayoutParams(lp);
+        r.setOnClickListener(v -> {
+            if (BgData.src(p).equals(src)) {
+                return;
+            }
+            p.edit().putString("src", src).apply();
+            refreshAll();
+            if (BgData.SRC_NS.equals(src)) {
+                ui.removeCallbacks(nsPoll);
+                ui.post(nsPoll);
+            }
+            openSrcSub();
+        });
+        return r;
+    }
+
+    /** Nightscout 配置子页：地址、Token、测试连接 */
+    private void openNsSub() {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setPadding(0, 0, 0, dp(6));
+        c.addView(hint("填 Nightscout 站点地址与 Access Token（无需 /api/v1 路径），边输边存即时生效"));
+
+        c.addView(fieldLabel("地址"));
+        EditText url = input(p.getString(NsClient.K_URL, ""), "https://xxx.ns.example.com",
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        url.addTextChangedListener(saveWatcher(NsClient.K_URL));
+        c.addView(url, wide());
+
+        c.addView(fieldLabel("Token"));
+        EditText token = input(p.getString(NsClient.K_TOKEN, ""), "admin-xxxxxxxx",
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        token.addTextChangedListener(saveWatcher(NsClient.K_TOKEN));
+        c.addView(token, wide());
+
+        Button test = btn("测试连接");
+        test.setOnClickListener(v -> {
+            p.edit().putString(NsClient.K_URL, url.getText().toString())
+                    .putString(NsClient.K_TOKEN, token.getText().toString()).apply();
+            if (!NsClient.configured(p)) {
+                Toast.makeText(this, "先填地址", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            nsStatus.setText("正在连接…");
+            NsClient.fetchAsync(this, (ok, msg) -> {
+                nsStatus.setText(ok ? "成功：" + msg : "失败：" + msg);
+                refreshAll();
+            });
+        });
+        c.addView(test, gapWide());
+
+        nsStatus = new TextView(this);
+        nsStatus.setText(nsStatusText());
+        nsStatus.setTextColor(Color.rgb(170, 176, 182));
+        nsStatus.setTextSize(12 * uiFont());
+        nsStatus.setPadding(dp(4), dp(8), dp(4), dp(6));
+        c.addView(nsStatus);
+        openSub("Nightscout", c);
+    }
+
+    private TextView fieldLabel(String text) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextColor(Color.rgb(150, 154, 160));
+        t.setTextSize(12 * uiFont());
+        t.setPadding(dp(4), dp(8), 0, dp(3));
+        return t;
+    }
+
+    private EditText input(String value, String hintText, int inputType) {
+        EditText e = new EditText(this);
+        e.setText(value);
+        e.setHint(hintText);
+        e.setSingleLine(true);
+        e.setTextSize(15 * uiFont());
+        e.setInputType(inputType);
+        e.setTextColor(Color.rgb(230, 230, 232));
+        e.setHintTextColor(Color.rgb(118, 122, 128));
+        e.setPadding(dp(10), dp(6), dp(10), dp(6));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.rgb(26, 26, 30));
+        bg.setCornerRadius(dp(10));
+        e.setBackground(bg);
+        LinearLayout.LayoutParams lp = wide();
+        lp.setMargins(0, 0, 0, dp(2));
+        e.setLayoutParams(lp);
+        return e;
+    }
+
+    /** 边输边存，避免手表上没有「保存」按钮的尴尬 */
+    private TextWatcher saveWatcher(String key) {
+        return new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int a, int b, int c) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                p.edit().putString(key, s == null ? "" : s.toString().trim()).apply();
+            }
+        };
+    }
+
+    /** 数据原文（原「嗅探」整页收进诊断子页） */
     private void openSniffSub() {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
         c.setPadding(0, 0, 0, dp(6));
 
         TextView t = new TextView(this);
-        String sniff = p.getString("sniff", null);
-        t.setText(sniff == null
-                ? "尚未收到广播\n\n检查：1) AAPS 配置启用 Tizen 同步插件\n2) 或欧态 app 是否在发数据\n收到下一次血糖读数后此页出现原文"
+        String sniff = BgData.raw(p);
+        t.setText(sniff.isEmpty()
+                ? "选中源还没收到数据\n\n当前来源：" + BgData.name(p)
+                + "\nAAPS：确认启用 Tizen 同步插件\n欧态：确认 OTTAI 在发数据\nNightscout：到「数据源 › 地址与 Token」测试连接"
                 : sniff);
         t.setTextColor(Color.rgb(214, 214, 216));
         t.setTextSize(12 * uiFont());
         t.setTypeface(Typeface.MONOSPACE);
         t.setPadding(dp(6), dp(8), dp(6), dp(8));
         c.addView(t);
-        openSub("广播原文", c);
+        openSub("数据原文", c);
     }
 
     private void stepOffset(float d) {

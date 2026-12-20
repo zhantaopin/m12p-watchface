@@ -31,23 +31,35 @@ adb install -r watchface-x.x-debug.apk
 
 ## 三、接通血糖数据
 
-### 数据源 A：AndroidAPS（推荐）
+设置页 →数据 →「数据源」里三选一：**AAPS 广播 / 欧态广播 / Nightscout 网络**。表盘只显示选中的那一个；该源没有数据时显示「未收到血糖」，不会自动换成别的源。
+
+### 数据源 A：AndroidAPS
 
 1. 手表上安装 AndroidAPS
 2. AAPS → 配置 → 同步类插件 → 启用 **Tizen** 插件
-3. 等待下一次 CGM 读数（5 分钟一次），表盘自动出现血糖值
+3. 数据源选「AAPS」，等待下一次 CGM 读数（5 分钟一次）
 
-**验证方法**：打开「血糖表盘」app → 嗅探页。收到广播后此页会显示广播原文（`glucoseMgdl=...` 等字段）。嗅探页有内容 = 数据链路通。
+**验证方法**：设置页 → 诊断 →「数据原文」，收到广播后会显示 `glucoseMgdl=...` 等字段。
 
 ### 数据源 B：欧态 OTTAI
 
 1. 手表安装欧态 app 并连接 CGM
-2. 「血糖表盘」app → 设置页 → 数据源切到「欧态」
-3. 欧态广播的是原始 mmol 值，若与实际 CGM 读数有固定偏差，用设置页「偏移」加减修正（步进 0.1，范围 -2~5）
+2. 数据源选「欧态 OTTAI」
+3. 欧态广播的是原始值，若与实际 CGM 读数有固定偏差，用设置页「偏移」加减修正（步进 0.1，范围 -2~5）
+
+### 数据源 C：Nightscout（需手表能独立联网）
+
+1. 手表连上 WiFi（能打开浏览器访问你的 NS 地址即可）
+2. 设置页 → 数据 →「数据源」→ Nightscout → 「Nightscout 地址与 Token」
+3. 填站点地址（如 `https://xxx.ns.example.com`，不用带 `/api/v1`）与 Access Token（NS → 管理 → 访问令牌 里生成的 `admin-xxxx`）
+4. 点「测试连接」，出现「成功：已更新 x.x mmol/L」即通
+5. 选中 Nightscout 后表盘每 60 秒拉一次（仅前台亮屏时），IOB/COB 取 NS 的 devicestatus；数值同样叠加「偏移」
+
+注意：NS 站点数据本身停更时，表盘仍显示最新一条并标注「N′前」，超过 15 分钟数字会变半透明。
 
 ### 单位切换
 
-设置页「显示单位」：mmol/L ↔ mg/dL。AAPS 源推荐 mmol/L（与 AAPS 显示一致）；欧态源按需选择。
+设置页「单位」：mmol/L ↔ mg/dL。AAPS 源推荐 mmol/L（与 AAPS 显示一致）；欧态与 Nightscout 源按需选择。
 
 ## 四、日常操作
 

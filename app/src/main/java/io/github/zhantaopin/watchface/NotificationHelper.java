@@ -33,25 +33,23 @@ public final class NotificationHelper {
             return;
         }
         String mode = p.getString("wf_notify", "off");
-        if ("off".equals(mode) || !p.contains("bg_mgdl")) {
+        if ("off".equals(mode) || !BgData.has(p)) {
             nm.cancel(NOTIFY_ID);
             return;
         }
         createChannels(nm);
 
-        double mgdl = p.getFloat("bg_mgdl", 0);
+        double mgdl = BgData.effMgdl(p);
         boolean mmol = "mmol".equals(p.getString("unit", "mmol"));
-        boolean fromAaps = "aaps".equals(p.getString("bg_src", "aaps"));
-        double effMgdl = fromAaps ? mgdl : mgdl + p.getFloat("offset", 0f) * 18.0;
-        double shown = mmol ? effMgdl / 18.0 : effMgdl;
+        double shown = mmol ? mgdl / 18.0 : mgdl;
 
-        String arrow = FaceDrawer.arrowText(p.getString("bg_arrow", "NONE"));
+        String arrow = FaceDrawer.arrowText(BgData.arrow(p));
         String title = (mmol ? String.format(Locale.US, "%.1f", shown)
                 : String.valueOf((int) Math.round(shown)))
                 + (mmol ? " mmol/L " : " mg/dL ") + arrow;
 
-        long ageMin = (System.currentTimeMillis() - p.getLong("bg_time", 0)) / 60000L;
-        String src = fromAaps ? "AAPS" : "欧态";
+        long ageMin = (System.currentTimeMillis() - BgData.time(p)) / 60000L;
+        String src = BgData.name(p);
         String text = (ageMin < 1 ? "刚刚" : ageMin + " 分钟前") + " · " + src;
 
         Intent it = new Intent(ctx, MainActivity.class)

@@ -1,6 +1,6 @@
 # 血糖表盘（M12P Watchface）
 
-**血糖表盘**是一款面向华强北 M12P（368×448、Android 8.1、无 Wear OS/GMS）等小屏安卓手表的**血糖表盘桌面**。以 HOME 桌面身份运行，通过广播从 AndroidAPS 或欧态（OTTAI）app 实时获取血糖数据，直接显示在表盘上。
+**血糖表盘**是一款面向华强北 M12P（368×448、Android 8.1、无 Wear OS/GMS）等小屏安卓手表的**血糖表盘桌面**。以 HOME 桌面身份运行，可通过 AAPS / 欧态广播或 Nightscout 网络获取血糖数据，直接显示在表盘上。
 
 English users: see [License](#许可证license) — noncommercial use is free; commercial use requires the author's written permission (contact: 462531904@qq.com).
 
@@ -11,11 +11,12 @@ English users: see [License](#许可证license) — noncommercial use is free; c
 ## 功能
 
 - **表盘**：大号时间/日期、血糖值 + 趋势箭头 + 时效 + delta、IOB/COB、底部电池百分比；血糖高于/低于阈值自动变红
-- **12 套表盘样式**：纵向 / 双栏 / 圆环 3 种布局 × 深空黑 / 石墨灰 / 奶白 / 夜光绿 4 套配色，设置页缩略图一键切换
+- **4 套成套表盘主题**：曜石黑 / 星愿 / 奶白 / 夜光，版式与配色绑定，设置页缩略图一键切换
 - **双屏横向翻页**：表盘 ↔ 应用列表（九宫格），跟手拖动、松手吸附，替代传统抽屉
-- **数据源**：
+- **数据源**（三选一，表盘只显示选中源）：
   - `AAPS`：手表版 AndroidAPS 启用 Tizen 同步插件后发出的状态广播
-  - `欧态`：OTTAI app 的血糖广播（原始 mmol 值，支持偏移修正）
+  - `欧态`：OTTAI app 的血糖广播（原始值，支持偏移修正）
+  - `Nightscout`：手表独立联网，每 60 秒拉 entries/devicestatus（Access Token 鉴权，支持偏移）
 - **单位**：mmol/L 与 mg/dL 一键切换
 - **背景图**：自定义图片，铺满裁剪 / 完整显示两种模式 + 四向位置微调，自动应用 EXIF 方向（竖拍照片不再错乱）
 - **隐私**：血糖块旁眼睛图标一键隐藏/显示血糖
@@ -29,12 +30,15 @@ English users: see [License](#许可证license) — noncommercial use is free; c
 
 1. 从 [Releases](https://github.com/zhantaopin/m12p-watchface/releases) 下载最新 APK
 2. `adb install -r watchface-x.x-debug.apk`，或将 APK 放入手表可访问的下载地址，手表浏览器下载安装
-3. 打开「血糖表盘」app → 预览页点「设为主屏幕（桌面模式）」，或按 Home 键在弹出的选择框中选择「血糖表盘」并勾选始终
+3. 打开「血糖表盘」app → 按 Home 键在弹出的选择框中选择「血糖表盘」并勾选「始终」，或点设置页顶部提示条
 
 ## 数据源配置
 
+设置页 → 数据 →「数据源」三选一（选中源无数据时显示「未收到血糖」，不做隐式回落）：
+
 - **AAPS**：手表上的 AndroidAPS → 配置 → 同步类插件 → 启用 **Tizen** 插件
 - **欧态**：装好 OTTAI app 即自动广播；如数值偏差，在设置页调整偏移量
+- **Nightscout**：手表连 WiFi →「Nightscout 地址与 Token」填站点地址与 Access Token →点「测试连接」；每 60 秒拉一次（仅前台亮屏），IOB/COB 取自 devicestatus
 
 ## 构建
 
