@@ -1927,7 +1927,7 @@ public class MainActivity extends Activity {
         box.addView(title);
 
         TextView hint = new TextView(this);
-        hint.setText("按左侧返回键 1 次、再快速按 2 次，看下面是否出现事件。没有任何记录＝事件被系统吞掉，没送到应用。");
+        hint.setText("按一次侧键应看到 KEYCODE_PASTE；3.4 起它被当作返回键拦截，正常模式下会直接熄屏。诊断页里只记录不熄屏，方便截图。");
         hint.setTextColor(Color.rgb(150, 154, 160));
         hint.setTextSize(11);
         hint.setPadding(0, dp(2), 0, dp(4));
@@ -2042,6 +2042,16 @@ public class MainActivity extends Activity {
                     + " repeat=" + e.getRepeatCount();
             probeLogLine(desc);
             probeLast.setText(desc);
+        }
+        // 华强北侧键实测发 KEYCODE_PASTE(279)：当作返回键消费掉，
+        // 否则系统会自己处理（单击无反应、双击开进程管理）。
+        // 输入框聚焦时不拦截，避免影响粘贴。
+        if (e.getKeyCode() == KeyEvent.KEYCODE_PASTE
+                && !(getCurrentFocus() instanceof EditText)) {
+            if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) {
+                handleBackKey(true);
+            }
+            return true;
         }
         return super.dispatchKeyEvent(e);
     }
@@ -2292,9 +2302,18 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        handleBackKey(false);
+    }
+
+    /**
+     * 统一返回逻辑。watchKey=true 表示来自侧键（本机实测发 KEYCODE_PASTE），
+     * 诊断页里只记录、不执行，方便截图。
+     */
+    private void handleBackKey(boolean watchKey) {
+        String from = watchKey ? "侧键(PASTE) → 返回" : "onBackPressed";
         if (probeOn) {
-            probeLogLine("onBackPressed() ← 事件到达应用");
-            probeLast.setText("onBackPressed 已到达");
+            probeLogLine(from + " ← 事件到达应用" + (watchKey ? "（已拦截，系统不会再吞）" : ""));
+            probeLast.setText(from + " 已到达");
             return;
         }
         if (pinBox != null && pinBox.getVisibility() == View.VISIBLE) {
