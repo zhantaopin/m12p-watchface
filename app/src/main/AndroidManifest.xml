@@ -25,6 +25,20 @@
             </intent-filter>
         </activity>
 
+        <!-- 返回键熄屏：仅 force-lock 策略 -->
+        <receiver
+            android:name=".LockAdmin"
+            android:exported="true"
+            android:label="@string/lock_admin_label"
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <meta-data
+                android:name="android.app.device_admin"
+                android:resource="@xml/device_admin" />
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+            </intent-filter>
+        </receiver>
+
         <!-- 血糖广播接收器：必须 manifest 声明（AAPS 插件为定向广播，运行时注册收不到） -->
         <receiver
             android:name=".BgReceiver"

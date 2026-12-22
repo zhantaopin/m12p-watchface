@@ -2127,7 +2127,28 @@ public class MainActivity extends Activity {
             closeSub();
             return;
         }
-        super.onBackPressed();
+        if (styleBox != null && styleBox.getVisibility() == View.VISIBLE) {
+            closeStyleBox();
+            return;
+        }
+        if (pickerBox != null && pickerBox.getVisibility() == View.VISIBLE) {
+            closePicker();
+            return;
+        }
+        if (!clockMode) {
+            toggleEdit();
+            return;
+        }
+        lockScreen();
+    }
+
+    /** 表盘页返回键：已授权则熄屏锁屏，未授权先拉一次系统授权页 */
+    private void lockScreen() {
+        if (LockAdmin.lockNow(this)) {
+            return;
+        }
+        LockAdmin.requestActivation(this);
+        Toast.makeText(this, "授权后按返回键即可熄屏，再按一次生效", Toast.LENGTH_LONG).show();
     }
 
     // ---------------- 表盘 View ----------------
