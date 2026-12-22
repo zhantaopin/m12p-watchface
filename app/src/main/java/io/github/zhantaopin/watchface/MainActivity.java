@@ -69,7 +69,8 @@ public class MainActivity extends Activity {
     private ClockView clockView;
     private FrameLayout rootLayout;
     private HorizontalScrollView pager;
-    private LinearLayout drawerList, dock;
+    private LinearLayout drawerList;
+    private View dock;
     private Button menuBtn;
 
     // 设置单页
@@ -1123,11 +1124,11 @@ public class MainActivity extends Activity {
      * 未配置时探测默认候选（AAPS 包名随 fork 不同，逐个探测）。
      * 版式对齐设计稿：40dp 高、12dp 圆角、黑色 45% 底衬、15sp 文字。
      */
-    private LinearLayout buildDock() {
-        LinearLayout d = new LinearLayout(this);
-        d.setOrientation(LinearLayout.HORIZONTAL);
-        d.setGravity(Gravity.CENTER);
-        d.setPadding(dp(4), 0, dp(4), dp(8));
+    private View buildDock() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER);
+        row.setPadding(dp(4), 0, dp(4), dp(8));
 
         for (String[] e : dockEntries()) {
             final Intent launch;
@@ -1140,22 +1141,7 @@ public class MainActivity extends Activity {
                 continue;
             }
             final Intent f = launch;
-            TextView t = new TextView(this);
-            t.setText(e[0]);
-            t.setTextColor(Color.rgb(210, 210, 210));
-            t.setTextSize(15);
-            t.setGravity(Gravity.CENTER);
-            t.setPadding(dp(12), 0, dp(12), 0);
-            t.setMinHeight(dp(40));
-            t.setMinimumHeight(dp(40));
-            // 半透明底衬，浅色表盘/背景图上也能看清
-            GradientDrawable chip = new GradientDrawable();
-            chip.setColor(Color.argb(115, 0, 0, 0));
-            chip.setCornerRadius(dp(12));
-            t.setBackground(chip);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(40));
-            lp.setMargins(dp(3), 0, dp(3), 0);
+            TextView t = dockChip(e[0]);
             t.setOnClickListener(v -> {
                 // 家长模式下打开系统设置需验证，避免从快捷入口绕过白名单
                 if (SYS_SETTINGS.equals(e[1]) && ParentalControl.enabled(p)) {
@@ -1164,9 +1150,45 @@ public class MainActivity extends Activity {
                     launchIntent(f);
                 }
             });
-            d.addView(t, lp);
+            row.addView(t, dockChipParams());
         }
-        return d;
+
+        // 固定「锁屏」入口：侧键被 ROM 拦截时的兜底，始终排在最右
+        TextView lock = dockChip("锁屏");
+        lock.setOnClickListener(v -> lockScreen());
+        row.addView(lock, dockChipParams());
+
+        // 条目多时横向可滑，避免 368 宽挤掉「锁屏」
+        HorizontalScrollView sv = new HorizontalScrollView(this);
+        sv.setHorizontalScrollBarEnabled(false);
+        sv.setFillViewport(true);
+        sv.addView(row, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return sv;
+    }
+
+    private TextView dockChip(String label) {
+        TextView t = new TextView(this);
+        t.setText(label);
+        t.setTextColor(Color.rgb(210, 210, 210));
+        t.setTextSize(15);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(dp(12), 0, dp(12), 0);
+        t.setMinHeight(dp(40));
+        t.setMinimumHeight(dp(40));
+        // 半透明底衬，浅色表盘/背景图上也能看清
+        GradientDrawable chip = new GradientDrawable();
+        chip.setColor(Color.argb(115, 0, 0, 0));
+        chip.setCornerRadius(dp(12));
+        t.setBackground(chip);
+        return t;
+    }
+
+    private LinearLayout.LayoutParams dockChipParams() {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(40));
+        lp.setMargins(dp(3), 0, dp(3), 0);
+        return lp;
     }
 
     private List<String[]> dockEntries() {
