@@ -23,6 +23,7 @@ import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.GestureDetector;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -46,6 +47,7 @@ import java.io.InputStream;
 import java.text.Collator;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -80,6 +82,12 @@ public class MainActivity extends Activity {
             notifyValue, alwaysValue, whiteValue, dockValue, parentalValue, fontValue;
     private Row starRow, offsetRow;
     private TextView nsStatus;
+
+    // 按键诊断（排查返回键是否把事件送到应用）
+    private LinearLayout probeBox;
+    private TextView probeLog, probeLast;
+    private final StringBuilder probeBuf = new StringBuilder();
+    private boolean probeOn;
 
     // 表盘主题选择器（缩略图 Bitmap 缓存）
     private LinearLayout styleBox, styleGrid;
@@ -177,6 +185,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        if (probeOn) {
+            probeLogLine("onPause()（界面被压到后台）");
+        }
         ui.removeCallbacks(nsPoll);
         try {
             unregisterReceiver(screenOn);
@@ -197,6 +208,14 @@ public class MainActivity extends Activity {
         super.onDestroy();
         ui.removeCallbacks(tick);
         BgReceiver.uiRefresh = null;
+    }
+
+    @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        if (probeOn) {
+            probeLogLine("onUserLeaveHint()（被 Home/返回键带走）");
+        }
     }
 
     private void applyImmersive() {
@@ -314,6 +333,12 @@ public class MainActivity extends Activity {
         pinBox = buildPinPad();
         pinBox.setVisibility(View.GONE);
         rootLayout.addView(pinBox, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // 按键诊断覆盖层（排查返回键事件是否到达应用）
+        probeBox = buildProbe();
+        probeBox.setVisibility(View.GONE);
+        rootLayout.addView(probeBox, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         setContentView(rootLayout);
@@ -483,6 +508,7 @@ public class MainActivity extends Activity {
         header("诊断");
         fontValue = addRow("界面字号", this::cycleFont).value;
         addRow("数据原文", this::openSniffSub).value.setText("查看 ›");
+        addRow("按键诊断", this::openProbe).value.setText("查看 ›");
 
         refreshAll();
     }
@@ -1885,6 +1911,153 @@ public class MainActivity extends Activity {
         openPinPad(title, PIN_NEW1, 4, false, null);
     }
 
+    // ---------------- 按键诊断 ----------------
+
+    private LinearLayout buildProbe() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundColor(Color.rgb(8, 8, 10));
+        box.setPadding(dp(12), dp(10), dp(12), dp(8));
+        box.setClickable(true);
+
+        TextView title = new TextView(this);
+        title.setText("按键诊断");
+        title.setTextColor(Color.WHITE);
+        title.setTextSize(16);
+        box.addView(title);
+
+        TextView hint = new TextView(this);
+        hint.setText("按左侧返回键 1 次、再快速按 2 次，看下面是否出现事件。没有任何记录＝事件被系统吞掉，没送到应用。");
+        hint.setTextColor(Color.rgb(150, 154, 160));
+        hint.setTextSize(11);
+        hint.setPadding(0, dp(2), 0, dp(4));
+        box.addView(hint);
+
+        probeLast = new TextView(this);
+        probeLast.setText("等待按键…");
+        probeLast.setTextColor(Color.rgb(76, 175, 80));
+        probeLast.setTextSize(15);
+        probeLast.setPadding(0, dp(2), 0, dp(4));
+        box.addView(probeLast);
+
+        ScrollView sv = new ScrollView(this);
+        probeLog = new TextView(this);
+        probeLog.setTextColor(Color.rgb(210, 214, 218));
+        probeLog.setTextSize(11);
+        probeLog.setTypeface(Typeface.MONOSPACE);
+        sv.addView(probeLog);
+        LinearLayout.LayoutParams lp = wide();
+        lp.weight = 1;
+        box.addView(sv, lp);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        Button clear = btn("清空");
+        clear.setTextSize(14);
+        clear.setOnClickListener(v -> {
+            probeBuf.setLength(0);
+            probeLog.setText("");
+            probeLast.setText("等待按键…");
+            new File(getFilesDir(), "keylog.txt").delete();
+        });
+        Button testLock = btn("测锁屏");
+        testLock.setTextSize(14);
+        testLock.setOnClickListener(v -> {
+            boolean ok = LockAdmin.lockNow(this);
+            probeLogLine("测锁屏 → " + (ok ? "lockNow 已执行" : "未授权，拉起授权页"));
+            if (!ok) {
+                LockAdmin.requestActivation(this);
+            }
+        });
+        Button close = btn("关闭");
+        close.setTextSize(14);
+        close.setOnClickListener(v -> closeProbe());
+        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        bp.setMargins(0, dp(4), dp(4), 0);
+        row.addView(clear, bp);
+        LinearLayout.LayoutParams bp2 = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        bp2.setMargins(dp(2), dp(4), dp(2), 0);
+        row.addView(testLock, bp2);
+        LinearLayout.LayoutParams bp3 = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        bp3.setMargins(dp(4), dp(4), 0, 0);
+        row.addView(close, bp3);
+        box.addView(row);
+        return box;
+    }
+
+    private void openProbe() {
+        probeOn = true;
+        probeBox.setVisibility(View.VISIBLE);
+        probeBox.bringToFront();
+        probeLogLine("—— 打开诊断 ——");
+        probeLogLine("包名 " + getPackageName());
+        probeLogLine("默认桌面 " + (isDefaultLauncher() ? "是" : "否"));
+        probeLogLine("设备管理员 " + (LockAdmin.active(this) ? "已激活" : "未激活"));
+        probeLogLine("就绪：现在按返回键");
+    }
+
+    private void closeProbe() {
+        probeOn = false;
+        probeBox.setVisibility(View.GONE);
+    }
+
+    private boolean isDefaultLauncher() {
+        Intent home = new Intent(Intent.ACTION_MAIN);
+        home.addCategory(Intent.CATEGORY_HOME);
+        android.content.pm.ResolveInfo ri =
+                getPackageManager().resolveActivity(home, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
+        return ri != null && ri.activityInfo != null
+                && getPackageName().equals(ri.activityInfo.packageName);
+    }
+
+    /** 诊断日志：屏幕 + logcat + 文件，三处同时留痕 */
+    private void probeLogLine(String s) {
+        android.util.Log.i("WF_PROBE", s);
+        String line = new java.text.SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+                .format(new Date()) + "  " + s;
+        probeBuf.append(line).append('\n');
+        if (probeBuf.length() > 6000) {
+            probeBuf.delete(0, probeBuf.length() - 6000);
+        }
+        if (probeLog != null) {
+            probeLog.setText(probeBuf);
+        }
+        try (java.io.FileOutputStream f =
+                     new java.io.FileOutputStream(new File(getFilesDir(), "keylog.txt"), true)) {
+            f.write((line + "\n").getBytes("UTF-8"));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent e) {
+        if (probeOn) {
+            String act = e.getAction() == KeyEvent.ACTION_DOWN ? "DOWN" : "UP";
+            String desc = KeyEvent.keyCodeToString(e.getKeyCode())
+                    + " " + act
+                    + " scan=" + e.getScanCode()
+                    + " repeat=" + e.getRepeatCount();
+            probeLogLine(desc);
+            probeLast.setText(desc);
+        }
+        return super.dispatchKeyEvent(e);
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        if (probeOn) {
+            int a = ev.getActionMasked();
+            if (a == MotionEvent.ACTION_DOWN || a == MotionEvent.ACTION_UP) {
+                probeLogLine("touch " + (a == MotionEvent.ACTION_DOWN ? "DOWN " : "UP   ")
+                        + (int) ev.getX() + "," + (int) ev.getY());
+            }
+        }
+        return super.dispatchTouchEvent(ev);
+    }
+
     private LinearLayout buildPinPad() {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -2119,6 +2292,11 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (probeOn) {
+            probeLogLine("onBackPressed() ← 事件到达应用");
+            probeLast.setText("onBackPressed 已到达");
+            return;
+        }
         if (pinBox != null && pinBox.getVisibility() == View.VISIBLE) {
             closePinPad();
             return;
