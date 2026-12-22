@@ -90,6 +90,7 @@ public class MainActivity extends Activity {
     private final StringBuilder probeBuf = new StringBuilder();
     private boolean probeOn;
     private int probeLastCode = -1, probeLastScan = -1;
+    private long lastBackDownAt, lastLockAt, lastKeySeenAt;
 
     // 表盘主题选择器（缩略图 Bitmap 缓存）
     private LinearLayout styleBox, styleGrid;
@@ -217,6 +218,15 @@ public class MainActivity extends Activity {
         super.onUserLeaveHint();
         if (probeOn) {
             probeLogLine("onUserLeaveHint()（被 Home/返回键带走）");
+        }
+        // 侧键被 ROM 拿去回桌面/开进程管理时，应用会被带走；
+        // 1.5 秒内刚见过返回键事件就当作一次熄屏请求，避免“有时不灵”。
+        long now = System.currentTimeMillis();
+        if (!probeOn && clockMode && now - lastKeySeenAt < 1500 && now - lastLockAt > 700) {
+            if (LockAdmin.lockNow(this)) {
+                lastLockAt = now;
+                probeLogLine("兜底锁屏：被系统带走后补一次 lockNow");
+            }
         }
     }
 
@@ -2065,7 +2075,7 @@ public class MainActivity extends Activity {
             return "系统默认（BACK + PASTE）";
         }
         return "已学习 " + KeyEvent.keyCodeToString(code) + "(" + code + ")"
-                + " scan=" + (scan <= 0 ? "任意" : scan);
+                + "（匹配只看键码，scan=" + (scan <= 0 ? "任意" : scan) + " 仅记录）";
     }
 
     private void updateBackInfo() {
@@ -2136,25 +2146,47 @@ public class MainActivity extends Activity {
             }
         }
         int learned = p.getInt("wf_back_code", -1);
-        int learnedScan = p.getInt("wf_back_scan", -1);
-        boolean learnedMatch = learned > 0 && e.getKeyCode() == learned
-                && (learnedScan <= 0 || e.getScanCode() == learnedScan);
+        // 扫描码在真机上不稳定（时 187 时 0），只按键码匹配
+        boolean learnedMatch = learned > 0 && e.getKeyCode() == learned;
         boolean isBack = e.getKeyCode() == KeyEvent.KEYCODE_BACK;
         // 华强北侧键实测发 KEYCODE_PASTE(279)，未学习时按默认返回处理；
         // 输入框聚焦时放行，避免影响粘贴
         boolean isPaste = e.getKeyCode() == KeyEvent.KEYCODE_PASTE
                 && !(getCurrentFocus() instanceof EditText);
-        if (learnedMatch || isBack || isPaste) {
-            if (probeOn) {
-                probeLogLine("→ 按返回处理"
-                        + (learnedMatch ? "（学习键）" : isBack ? "（BACK）" : "（PASTE）"));
-            }
-            if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) {
-                handleBackKey(true);
-            }
-            return true;
+        if (!(learnedMatch || isBack || isPaste)) {
+            return super.dispatchKeyEvent(e);
         }
-        return super.dispatchKeyEvent(e);
+
+        long now = System.currentTimeMillis();
+        lastKeySeenAt = now;
+        boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
+        if (down && e.getRepeatCount() == 0) {
+            lastBackDownAt = now;
+            triggerBack(learnedMatch ? "学习键" : isBack ? "BACK" : "PASTE");
+        } else if (down) {
+            // 长按重复：防抖会挡掉 700ms 内的连发，松手前的重复事件不重复锁
+            triggerBack("长按");
+        } else if (now - lastBackDownAt > 1200) {
+            // 只收到 UP（DOWN 被系统吃掉）：补一次
+            triggerBack("仅UP");
+        }
+        return true;
+    }
+
+    /** 统一触发入口：700ms 内只执行一次，避免 DOWN/UP/长按重复调用 lockNow */
+    private void triggerBack(String from) {
+        long now = System.currentTimeMillis();
+        if (now - lastLockAt < 700) {
+            if (probeOn) {
+                probeLogLine("触发(" + from + ") → 被防抖忽略");
+            }
+            return;
+        }
+        lastLockAt = now;
+        if (probeOn) {
+            probeLogLine("触发(" + from + ") → 执行返回");
+        }
+        handleBackKey(true);
     }
 
     @Override
