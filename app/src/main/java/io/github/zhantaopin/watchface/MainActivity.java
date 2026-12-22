@@ -1960,7 +1960,7 @@ public class MainActivity extends Activity {
         box.addView(title);
 
         TextView hint = new TextView(this);
-        hint.setText("先按一下本机侧键，再点「学为返回」，以后这个键就当返回键用（表盘熄屏）。日志里没有 KEYCODE_* 的手表，系统在派发前就截走了，只能用底部「锁屏」。");
+        hint.setText("先按一下本机侧键（在诊断页外按也算，10 分钟内有效），再点「学为返回」。日志里没有 KEYCODE_* 的手表，系统在派发前就截走了，只能用底部「锁屏」。");
         hint.setTextColor(Color.rgb(150, 154, 160));
         hint.setTextSize(11);
         hint.setPadding(0, dp(2), 0, dp(4));
@@ -2051,14 +2051,25 @@ public class MainActivity extends Activity {
 
     /** 把诊断页最近按下的键记为返回键（键码 + 扫描码） */
     private void learnBackKey() {
-        if (probeLastCode <= 0) {
+        int code = probeLastCode;
+        int scan = probeLastScan;
+        if (code <= 0) {
+            // 诊断页内没收到键时，退回用“最近一次按键”（10 分钟内有效）：
+            // 侧键按下后系统把应用带走、回到诊断页再点也能学
+            long at = p.getLong("wf_last_key_at", 0);
+            if (System.currentTimeMillis() - at < 600_000) {
+                code = p.getInt("wf_last_key_code", -1);
+                scan = p.getInt("wf_last_key_scan", -1);
+            }
+        }
+        if (code <= 0) {
             probeLogLine("还没收到按键：先按一下本机侧键再点「学为返回」");
             return;
         }
-        p.edit().putInt("wf_back_code", probeLastCode)
-                .putInt("wf_back_scan", probeLastScan).apply();
-        probeLogLine("已学习返回键：" + KeyEvent.keyCodeToString(probeLastCode)
-                + "(" + probeLastCode + ") scan=" + probeLastScan);
+        p.edit().putInt("wf_back_code", code)
+                .putInt("wf_back_scan", scan).apply();
+        probeLogLine("已学习返回键：" + KeyEvent.keyCodeToString(code)
+                + "(" + code + ") scan=" + scan);
         updateBackInfo();
     }
 
@@ -2153,6 +2164,15 @@ public class MainActivity extends Activity {
         // 输入框聚焦时放行，避免影响粘贴
         boolean isPaste = e.getKeyCode() == KeyEvent.KEYCODE_PASTE
                 && !(getCurrentFocus() instanceof EditText);
+
+        // 任何键的 DOWN 都留一份“最近按键”，这样即使按下后系统把应用带走，
+        // 回到诊断页仍能点「学为返回」
+        if (e.getAction() == KeyEvent.ACTION_DOWN) {
+            p.edit().putInt("wf_last_key_code", e.getKeyCode())
+                    .putInt("wf_last_key_scan", e.getScanCode())
+                    .putLong("wf_last_key_at", System.currentTimeMillis()).apply();
+        }
+
         if (!(learnedMatch || isBack || isPaste)) {
             return super.dispatchKeyEvent(e);
         }
