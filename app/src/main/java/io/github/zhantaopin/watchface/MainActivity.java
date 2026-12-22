@@ -86,9 +86,10 @@ public class MainActivity extends Activity {
 
     // 按键诊断（排查返回键是否把事件送到应用）
     private LinearLayout probeBox;
-    private TextView probeLog, probeLast;
+    private TextView probeLog, probeLast, probeBackInfo;
     private final StringBuilder probeBuf = new StringBuilder();
     private boolean probeOn;
+    private int probeLastCode = -1, probeLastScan = -1;
 
     // 表盘主题选择器（缩略图 Bitmap 缓存）
     private LinearLayout styleBox, styleGrid;
@@ -1949,7 +1950,7 @@ public class MainActivity extends Activity {
         box.addView(title);
 
         TextView hint = new TextView(this);
-        hint.setText("按一次侧键应看到 KEYCODE_PASTE；3.4 起它被当作返回键拦截，正常模式下会直接熄屏。诊断页里只记录不熄屏，方便截图。");
+        hint.setText("先按一下本机侧键，再点「学为返回」，以后这个键就当返回键用（表盘熄屏）。日志里没有 KEYCODE_* 的手表，系统在派发前就截走了，只能用底部「锁屏」。");
         hint.setTextColor(Color.rgb(150, 154, 160));
         hint.setTextSize(11);
         hint.setPadding(0, dp(2), 0, dp(4));
@@ -1959,8 +1960,14 @@ public class MainActivity extends Activity {
         probeLast.setText("等待按键…");
         probeLast.setTextColor(Color.rgb(76, 175, 80));
         probeLast.setTextSize(15);
-        probeLast.setPadding(0, dp(2), 0, dp(4));
+        probeLast.setPadding(0, dp(2), 0, dp(2));
         box.addView(probeLast);
+
+        probeBackInfo = new TextView(this);
+        probeBackInfo.setTextColor(Color.rgb(170, 176, 182));
+        probeBackInfo.setTextSize(12);
+        probeBackInfo.setPadding(0, 0, 0, dp(4));
+        box.addView(probeBackInfo);
 
         ScrollView sv = new ScrollView(this);
         probeLog = new TextView(this);
@@ -1974,16 +1981,17 @@ public class MainActivity extends Activity {
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        Button clear = btn("清空");
-        clear.setTextSize(14);
-        clear.setOnClickListener(v -> {
-            probeBuf.setLength(0);
-            probeLog.setText("");
-            probeLast.setText("等待按键…");
-            new File(getFilesDir(), "keylog.txt").delete();
-        });
+
+        Button learn = btn("学为返回");
+        learn.setTextSize(13);
+        learn.setOnClickListener(v -> learnBackKey());
+
+        Button forget = btn("清除返回");
+        forget.setTextSize(13);
+        forget.setOnClickListener(v -> clearBackKey());
+
         Button testLock = btn("测锁屏");
-        testLock.setTextSize(14);
+        testLock.setTextSize(13);
         testLock.setOnClickListener(v -> {
             boolean ok = LockAdmin.lockNow(this);
             probeLogLine("测锁屏 → " + (ok ? "lockNow 已执行" : "未授权，拉起授权页"));
@@ -1991,23 +1999,79 @@ public class MainActivity extends Activity {
                 LockAdmin.requestActivation(this);
             }
         });
-        Button close = btn("关闭");
-        close.setTextSize(14);
-        close.setOnClickListener(v -> closeProbe());
+
         LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         bp.setMargins(0, dp(4), dp(4), 0);
-        row.addView(clear, bp);
+        row.addView(learn, bp);
         LinearLayout.LayoutParams bp2 = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         bp2.setMargins(dp(2), dp(4), dp(2), 0);
-        row.addView(testLock, bp2);
+        row.addView(forget, bp2);
         LinearLayout.LayoutParams bp3 = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         bp3.setMargins(dp(4), dp(4), 0, 0);
-        row.addView(close, bp3);
+        row.addView(testLock, bp3);
         box.addView(row);
+
+        LinearLayout row2 = new LinearLayout(this);
+        row2.setOrientation(LinearLayout.HORIZONTAL);
+        Button clear = btn("清空日志");
+        clear.setTextSize(13);
+        clear.setOnClickListener(v -> {
+            probeBuf.setLength(0);
+            probeLog.setText("");
+            probeLast.setText("等待按键…");
+            new File(getFilesDir(), "keylog.txt").delete();
+        });
+        Button close = btn("关闭");
+        close.setTextSize(13);
+        close.setOnClickListener(v -> closeProbe());
+        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        cp.setMargins(0, dp(2), dp(4), 0);
+        row2.addView(clear, cp);
+        LinearLayout.LayoutParams cp2 = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        cp2.setMargins(dp(4), dp(2), 0, 0);
+        row2.addView(close, cp2);
+        box.addView(row2);
         return box;
+    }
+
+    /** 把诊断页最近按下的键记为返回键（键码 + 扫描码） */
+    private void learnBackKey() {
+        if (probeLastCode <= 0) {
+            probeLogLine("还没收到按键：先按一下本机侧键再点「学为返回」");
+            return;
+        }
+        p.edit().putInt("wf_back_code", probeLastCode)
+                .putInt("wf_back_scan", probeLastScan).apply();
+        probeLogLine("已学习返回键：" + KeyEvent.keyCodeToString(probeLastCode)
+                + "(" + probeLastCode + ") scan=" + probeLastScan);
+        updateBackInfo();
+    }
+
+    private void clearBackKey() {
+        p.edit().putInt("wf_back_code", -1).putInt("wf_back_scan", -1).apply();
+        probeLogLine("已清除学习，恢复 BACK + PASTE 默认");
+        updateBackInfo();
+    }
+
+    private String backKeyLabel() {
+        int code = p.getInt("wf_back_code", -1);
+        int scan = p.getInt("wf_back_scan", -1);
+        if (code <= 0) {
+            return "系统默认（BACK + PASTE）";
+        }
+        return "已学习 " + KeyEvent.keyCodeToString(code) + "(" + code + ")"
+                + " scan=" + (scan <= 0 ? "任意" : scan);
+    }
+
+    private void updateBackInfo() {
+        if (probeBackInfo != null) {
+            probeBackInfo.setText("当前返回键：" + backKeyLabel());
+        }
     }
 
     private void openProbe() {
@@ -2018,7 +2082,9 @@ public class MainActivity extends Activity {
         probeLogLine("包名 " + getPackageName());
         probeLogLine("默认桌面 " + (isDefaultLauncher() ? "是" : "否"));
         probeLogLine("设备管理员 " + (LockAdmin.active(this) ? "已激活" : "未激活"));
-        probeLogLine("就绪：现在按返回键");
+        probeLogLine("当前返回键：" + backKeyLabel());
+        probeLogLine("就绪：先按一下侧键，再点「学为返回」");
+        updateBackInfo();
     }
 
     private void closeProbe() {
@@ -2064,12 +2130,25 @@ public class MainActivity extends Activity {
                     + " repeat=" + e.getRepeatCount();
             probeLogLine(desc);
             probeLast.setText(desc);
+            if (e.getAction() == KeyEvent.ACTION_DOWN) {
+                probeLastCode = e.getKeyCode();
+                probeLastScan = e.getScanCode();
+            }
         }
-        // 华强北侧键实测发 KEYCODE_PASTE(279)：当作返回键消费掉，
-        // 否则系统会自己处理（单击无反应、双击开进程管理）。
-        // 输入框聚焦时不拦截，避免影响粘贴。
-        if (e.getKeyCode() == KeyEvent.KEYCODE_PASTE
-                && !(getCurrentFocus() instanceof EditText)) {
+        int learned = p.getInt("wf_back_code", -1);
+        int learnedScan = p.getInt("wf_back_scan", -1);
+        boolean learnedMatch = learned > 0 && e.getKeyCode() == learned
+                && (learnedScan <= 0 || e.getScanCode() == learnedScan);
+        boolean isBack = e.getKeyCode() == KeyEvent.KEYCODE_BACK;
+        // 华强北侧键实测发 KEYCODE_PASTE(279)，未学习时按默认返回处理；
+        // 输入框聚焦时放行，避免影响粘贴
+        boolean isPaste = e.getKeyCode() == KeyEvent.KEYCODE_PASTE
+                && !(getCurrentFocus() instanceof EditText);
+        if (learnedMatch || isBack || isPaste) {
+            if (probeOn) {
+                probeLogLine("→ 按返回处理"
+                        + (learnedMatch ? "（学习键）" : isBack ? "（BACK）" : "（PASTE）"));
+            }
             if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) {
                 handleBackKey(true);
             }
