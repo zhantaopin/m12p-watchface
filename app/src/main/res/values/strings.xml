@@ -2,5 +2,7 @@
 <resources>
     <string name="app_name">血糖表盘</string>
     <string name="lock_admin_label">血糖表盘 · 锁屏</string>
+    <string name="a11y_label">血糖表盘</string>
+    <string name="a11y_desc">监听手表侧键，用于在表盘按侧键熄屏。不读取屏幕内容。</string>
     <string name="wp_desc">时间 + 血糖（AAPS / 欧态）</string>
 </resources>

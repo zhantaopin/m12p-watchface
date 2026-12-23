@@ -91,6 +91,58 @@ public class MainActivity extends Activity {
     private boolean probeOn;
     private int probeLastCode = -1, probeLastScan = -1;
     private long lastBackDownAt, lastLockAt, lastKeySeenAt;
+    private TextView probeA11yInfo;
+
+    /** 无障碍服务回调用：当前前台实例与前台标志 */
+    static volatile MainActivity CURRENT;
+    static volatile boolean FOREGROUND;
+
+    /** 无障碍服务截到侧键后送回主线程 */
+    static void deliverA11yKey() {
+        MainActivity a = CURRENT;
+        if (a != null) {
+            a.ui.post(a::onA11yKey);
+        }
+    }
+
+    static void refreshA11yUi() {
+        MainActivity a = CURRENT;
+        if (a != null) {
+            a.ui.post(a::updateA11yInfo);
+        }
+    }
+
+    private void onA11yKey() {
+        if (!isInteractive()) {
+            return;
+        }
+        if (getCurrentFocus() instanceof EditText) {
+            return;
+        }
+        triggerBack("无障碍");
+    }
+
+    private boolean a11yEnabled() {
+        return KeyAccessibilityService.INSTANCE != null
+                || p.getBoolean("a11y_ready", false);
+    }
+
+    private void updateA11yInfo() {
+        if (probeA11yInfo != null) {
+            probeA11yInfo.setText("无障碍：" + (a11yEnabled() ? "已开启" : "未开启"));
+            probeA11yInfo.setTextColor(a11yEnabled()
+                    ? Color.rgb(76, 175, 80) : Color.rgb(255, 183, 77));
+        }
+    }
+
+    private void openA11ySettings() {
+        try {
+            Intent i = new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS);
+            startActivity(i);
+        } catch (Throwable t) {
+            Toast.makeText(this, "本机没有无障碍设置页，请用底部「锁屏」", Toast.LENGTH_LONG).show();
+        }
+    }
 
     // 表盘主题选择器（缩略图 Bitmap 缓存）
     private LinearLayout styleBox, styleGrid;
@@ -179,15 +231,19 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        CURRENT = this;
+        FOREGROUND = true;
         registerReceiver(screenOn, new android.content.IntentFilter(Intent.ACTION_SCREEN_ON));
         NotificationHelper.refresh(this);
         ui.removeCallbacks(nsPoll);
         ui.post(nsPoll);
+        updateA11yInfo();
     }
 
     @Override
     protected void onPause() {
         super.onPause();
+        FOREGROUND = false;
         if (probeOn) {
             probeLogLine("onPause()（界面被压到后台）");
         }
@@ -209,6 +265,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        if (CURRENT == this) {
+            CURRENT = null;
+            FOREGROUND = false;
+        }
         ui.removeCallbacks(tick);
         BgReceiver.uiRefresh = null;
     }
@@ -1976,8 +2036,13 @@ public class MainActivity extends Activity {
         probeBackInfo = new TextView(this);
         probeBackInfo.setTextColor(Color.rgb(170, 176, 182));
         probeBackInfo.setTextSize(12);
-        probeBackInfo.setPadding(0, 0, 0, dp(4));
+        probeBackInfo.setPadding(0, 0, 0, dp(2));
         box.addView(probeBackInfo);
+
+        probeA11yInfo = new TextView(this);
+        probeA11yInfo.setTextSize(12);
+        probeA11yInfo.setPadding(0, 0, 0, dp(4));
+        box.addView(probeA11yInfo);
 
         ScrollView sv = new ScrollView(this);
         probeLog = new TextView(this);
@@ -1992,16 +2057,43 @@ public class MainActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
 
+        Button a11y = btn("开启无障碍");
+        a11y.setTextSize(12);
+        a11y.setOnClickListener(v -> {
+            if (a11yEnabled()) {
+                probeLogLine("无障碍已开启；若侧键仍无反应，说明该键是系统键");
+                return;
+            }
+            probeLogLine("打开系统无障碍设置，把「血糖表盘」打开");
+            openA11ySettings();
+        });
+
         Button learn = btn("学为返回");
-        learn.setTextSize(13);
+        learn.setTextSize(12);
         learn.setOnClickListener(v -> learnBackKey());
 
         Button forget = btn("清除返回");
-        forget.setTextSize(13);
+        forget.setTextSize(12);
         forget.setOnClickListener(v -> clearBackKey());
 
+        LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        ap.setMargins(0, dp(4), dp(4), 0);
+        row.addView(a11y, ap);
+        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        bp.setMargins(dp(2), dp(4), dp(2), 0);
+        row.addView(learn, bp);
+        LinearLayout.LayoutParams bp2 = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        bp2.setMargins(dp(4), dp(4), 0, 0);
+        row.addView(forget, bp2);
+        box.addView(row);
+
+        LinearLayout row2 = new LinearLayout(this);
+        row2.setOrientation(LinearLayout.HORIZONTAL);
         Button testLock = btn("测锁屏");
-        testLock.setTextSize(13);
+        testLock.setTextSize(12);
         testLock.setOnClickListener(v -> {
             boolean ok = LockAdmin.lockNow(this);
             probeLogLine("测锁屏 → " + (ok ? "lockNow 已执行" : "未授权，拉起授权页"));
@@ -2009,25 +2101,8 @@ public class MainActivity extends Activity {
                 LockAdmin.requestActivation(this);
             }
         });
-
-        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        bp.setMargins(0, dp(4), dp(4), 0);
-        row.addView(learn, bp);
-        LinearLayout.LayoutParams bp2 = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        bp2.setMargins(dp(2), dp(4), dp(2), 0);
-        row.addView(forget, bp2);
-        LinearLayout.LayoutParams bp3 = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        bp3.setMargins(dp(4), dp(4), 0, 0);
-        row.addView(testLock, bp3);
-        box.addView(row);
-
-        LinearLayout row2 = new LinearLayout(this);
-        row2.setOrientation(LinearLayout.HORIZONTAL);
         Button clear = btn("清空日志");
-        clear.setTextSize(13);
+        clear.setTextSize(12);
         clear.setOnClickListener(v -> {
             probeBuf.setLength(0);
             probeLog.setText("");
@@ -2035,12 +2110,16 @@ public class MainActivity extends Activity {
             new File(getFilesDir(), "keylog.txt").delete();
         });
         Button close = btn("关闭");
-        close.setTextSize(13);
+        close.setTextSize(12);
         close.setOnClickListener(v -> closeProbe());
         LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         cp.setMargins(0, dp(2), dp(4), 0);
-        row2.addView(clear, cp);
+        row2.addView(testLock, cp);
+        LinearLayout.LayoutParams cp0 = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        cp0.setMargins(dp(2), dp(2), dp(2), 0);
+        row2.addView(clear, cp0);
         LinearLayout.LayoutParams cp2 = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         cp2.setMargins(dp(4), dp(2), 0, 0);
@@ -2104,8 +2183,10 @@ public class MainActivity extends Activity {
         probeLogLine("默认桌面 " + (isDefaultLauncher() ? "是" : "否"));
         probeLogLine("设备管理员 " + (LockAdmin.active(this) ? "已激活" : "未激活"));
         probeLogLine("当前返回键：" + backKeyLabel());
+        probeLogLine("无障碍 " + (a11yEnabled() ? "已开启" : "未开启"));
         probeLogLine("就绪：先按一下侧键，再点「学为返回」");
         updateBackInfo();
+        updateA11yInfo();
     }
 
     private void closeProbe() {

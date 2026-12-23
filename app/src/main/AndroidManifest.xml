@@ -49,6 +49,20 @@
                 <action android:name="info.nightscout.androidaps.action.OTTAI_APP" />
             </intent-filter>
         </receiver>
+
+        <!-- 无障碍截键：ROM 吞掉侧键时用它接管（不读取屏幕内容） -->
+        <service
+            android:name=".KeyAccessibilityService"
+            android:exported="true"
+            android:label="@string/a11y_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service" />
+        </service>
     </application>
 
 </manifest>
