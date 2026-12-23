@@ -76,11 +76,9 @@ public class MainActivity extends Activity {
     // 设置单页
     private LinearLayout settingsPage, settingsList;
     private LinearLayout subBox, subContent;
-    private TextView subTitle, previewTitle, previewSub, bgInfo;
-    private PreviewStrip previewStrip;
-    private LinearLayout homeBanner;
+    private TextView subTitle, bgInfo;
     private TextView themeValue, starValue, bgValue, srcValue, unitValue, offsetValue,
-            notifyValue, alwaysValue, whiteValue, dockValue, parentalValue, fontValue;
+            notifyValue, alwaysValue, whiteValue, dockValue, parentalValue, fontValue, homeValue;
     private Row starRow, offsetRow;
     private TextView nsStatus;
 
@@ -238,6 +236,10 @@ public class MainActivity extends Activity {
         ui.removeCallbacks(nsPoll);
         ui.post(nsPoll);
         updateA11yInfo();
+        // 从系统主屏幕页返回时，同步「默认桌面」行的当前值
+        if (homeValue != null) {
+            homeValue.setText(homeText() + " ›");
+        }
     }
 
     @Override
@@ -456,11 +458,6 @@ public class MainActivity extends Activity {
         box.setBackgroundColor(Color.BLACK);
         box.setPadding(dp(6), dp(46), dp(6), 0);
 
-        homeBanner = buildHomeBanner();
-        box.addView(homeBanner, wide());
-
-        box.addView(buildPreviewBar(), wide());
-
         ScrollView sv = new ScrollView(this);
         sv.setFillViewport(true);
         settingsList = new LinearLayout(this);
@@ -472,80 +469,6 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         rebuildSettings();
         return box;
-    }
-
-    /** 「设为默认桌面」提示条：仅未设为默认桌面时出现 */
-    private LinearLayout buildHomeBanner() {
-        LinearLayout b = new LinearLayout(this);
-        b.setOrientation(LinearLayout.HORIZONTAL);
-        b.setGravity(Gravity.CENTER_VERTICAL);
-        b.setPadding(dp(12), dp(9), dp(12), dp(9));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.rgb(36, 30, 12));
-        bg.setCornerRadius(dp(10));
-        bg.setStroke(dp(1), Color.rgb(112, 90, 30));
-        b.setBackground(bg);
-
-        View dot = new View(this);
-        GradientDrawable dotBg = new GradientDrawable();
-        dotBg.setShape(GradientDrawable.OVAL);
-        dotBg.setColor(Color.rgb(240, 190, 60));
-        dot.setBackground(dotBg);
-        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(9), dp(9));
-        dlp.setMargins(0, 0, dp(10), 0);
-        b.addView(dot, dlp);
-
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        TextView t1 = new TextView(this);
-        t1.setText("设为默认桌面");
-        t1.setTextColor(Color.rgb(240, 208, 128));
-        t1.setTextSize(16 * uiFont());
-        TextView t2 = new TextView(this);
-        t2.setText("未设置时按 Home 回不到表盘");
-        t2.setTextColor(Color.rgb(170, 154, 108));
-        t2.setTextSize(12 * uiFont());
-        t2.setPadding(0, dp(2), 0, 0);
-        col.addView(t1);
-        col.addView(t2);
-        b.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        b.setOnClickListener(v -> setAsHome());
-
-        LinearLayout.LayoutParams lp = wide();
-        lp.setMargins(0, 0, 0, dp(6));
-        b.setLayoutParams(lp);
-        return b;
-    }
-
-    /** 顶部固定实时预览条：左缩略表盘 + 右主题与数据摘要 */
-    private LinearLayout buildPreviewBar() {
-        LinearLayout bar = new LinearLayout(this);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(8), dp(7), dp(10), dp(7));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.rgb(20, 20, 22));
-        bg.setCornerRadius(dp(10));
-        bar.setBackground(bg);
-
-        previewStrip = new PreviewStrip(this);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(47), dp(57));
-        lp.setMargins(0, 0, dp(10), 0);
-        bar.addView(previewStrip, lp);
-
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        previewTitle = new TextView(this);
-        previewTitle.setTextColor(Color.rgb(235, 235, 237));
-        previewTitle.setTextSize(15 * uiFont());
-        previewSub = new TextView(this);
-        previewSub.setTextColor(Color.rgb(148, 152, 158));
-        previewSub.setTextSize(12 * uiFont());
-        previewSub.setPadding(0, dp(3), 0, 0);
-        col.addView(previewTitle);
-        col.addView(previewSub);
-        bar.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        return bar;
     }
 
     /** 重建 5 组设置行（条件行按当前主题/数据源显隐） */
@@ -571,6 +494,7 @@ public class MainActivity extends Activity {
         alwaysValue = addRow("常亮", this::toggleAlwaysOn).value;
 
         header("桌面与权限");
+        homeValue = addRow("默认桌面", this::setAsHome).value;
         whiteValue = addRow("应用白名单",
                 () -> requireParentPin(() -> openPicker(MODE_DRAWER))).value;
         dockValue = addRow("快捷入口",
@@ -722,8 +646,6 @@ public class MainActivity extends Activity {
     private void refreshAll() {
         FaceStyle st = FaceStyle.current(p);
 
-        homeBanner.setVisibility(isDefaultHome() ? View.GONE : View.VISIBLE);
-
         themeValue.setText(st.name + " ›");
         starRow.box.setVisibility(starTheme() ? View.VISIBLE : View.GONE);
         starValue.setText(p.getBoolean("wf_star_mode", false) ? "开 ›" : "关 ›");
@@ -738,21 +660,21 @@ public class MainActivity extends Activity {
         }
         notifyValue.setText(notifyText() + " ›");
         alwaysValue.setText(p.getBoolean("wf_always_on", false) ? "开 ›" : "关 ›");
+        homeValue.setText(homeText() + " ›");
         whiteValue.setText(whiteText() + " ›");
         dockValue.setText(dockText() + " ›");
         parentalValue.setText(ParentalControl.enabled(p) ? "开 ›" : "关 ›");
         fontValue.setText(fontText() + " ›");
 
-        String title = st.name
-                + (starTheme() ? " · 星光模式 " + (p.getBoolean("wf_star_mode", false) ? "开" : "关") : "");
-        previewTitle.setText(title);
-        previewSub.setText(FaceDrawer.summary(this));
-        previewStrip.invalidate();
-
         updateBgInfo();
         if (clockView != null) {
             clockView.invalidate();
         }
+    }
+
+    /** 当前主屏幕是谁：血糖表盘 or 系统桌面，供「默认桌面」行显示 */
+    private String homeText() {
+        return isDefaultHome() ? "血糖表盘" : "系统桌面";
     }
 
     private String whiteText() {
@@ -803,12 +725,12 @@ public class MainActivity extends Activity {
         rebuildUi();
     }
 
-    /** 跳转系统"主屏幕应用"设置页；无此页面时提示按 Home 键选择 */
+    /** 跳系统"主屏幕应用"设置页；无此页面时提示按 Home 键选择 */
     private void setAsHome() {
         try {
             startActivity(new Intent(android.provider.Settings.ACTION_HOME_SETTINGS));
         } catch (Throwable t) {
-            Toast.makeText(this, "无主屏幕设置页：请按 Home 键，在弹出选择框中选「控糖表盘」",
+            Toast.makeText(this, "无主屏幕设置页：请按 Home 键，在弹出选择框中选「血糖表盘」或系统桌面",
                     Toast.LENGTH_LONG).show();
         }
     }
@@ -1784,19 +1706,6 @@ public class MainActivity extends Activity {
         closeStyleBox();
         rebuildSettings();
         Toast.makeText(this, "已应用 " + s.name, Toast.LENGTH_SHORT).show();
-    }
-
-    /** 顶部实时预览：直接复用表盘渲染器，按 preview 模式绘制 */
-    private class PreviewStrip extends View {
-        PreviewStrip(Activity a) {
-            super(a);
-        }
-
-        @Override
-        protected void onDraw(Canvas canvas) {
-            FaceDrawer.drawPreview(canvas, FaceStyle.current(p),
-                    starTheme() && p.getBoolean("wf_star_mode", false));
-        }
     }
 
     // ---------------- 背景图 ----------------

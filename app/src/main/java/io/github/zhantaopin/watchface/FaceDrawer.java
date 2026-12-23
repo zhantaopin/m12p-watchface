@@ -156,11 +156,6 @@ public final class FaceDrawer {
 
     /** 缩略图：固定样例数据、不读背景图，不写入命中区 */
     public static void drawPreview(Canvas c, FaceStyle style) {
-        drawPreview(c, style, false);
-    }
-
-    /** 预览：starHide 用于让设置页顶部预览条与「星光模式」状态一致 */
-    public static void drawPreview(Canvas c, FaceStyle style, boolean starHide) {
         int w = c.getWidth(), h = c.getHeight();
         float u = Math.min(w / DW, h / DH);
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -170,22 +165,8 @@ public final class FaceDrawer {
         c.translate((w - DW * u) / 2f, (h - DH * u) / 2f);
         c.scale(u, u);
         Data d = Data.sample();
-        d.starHide = starHide;
         style.theme.draw(c, paint, style, d, true);
         c.restore();
-    }
-
-    /** 当前数据的一句话摘要（设置页预览条用） */
-    public static String summary(Context ctx) {
-        SharedPreferences p = ctx.getSharedPreferences("wf", Context.MODE_PRIVATE);
-        Data d = Data.load(p, battery(ctx));
-        String bg = d.hasBg
-                ? (d.mmol ? String.format(Locale.US, "%.1f", d.shown) + " mmol/L"
-                : String.valueOf((int) Math.round(d.shown)) + " mg/dL")
-                : "未收到血糖";
-        String age = d.hasBg ? " · " + d.ageText : "";
-        String bat = d.battery >= 0 ? " · 电量 " + d.battery + "%" : "";
-        return bg + age + bat;
     }
 
     // ---------------- 部件（供 Theme 调用，设计坐标） ----------------

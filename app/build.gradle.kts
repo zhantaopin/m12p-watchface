@@ -17,8 +17,8 @@ android {
         applicationId = "io.github.zhantaopin.watchface"
         minSdk = 27
         targetSdk = 27
-        versionCode = 26
-        versionName = "3.9"
+        versionCode = 27
+        versionName = "3.10"
     }
 
     signingConfigs {
